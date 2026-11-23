@@ -1,0 +1,388 @@
+use crate::{
+    Result,
+    backup::Lifecycle,
+    config::{BackupConfig, DumpFilenameBase},
+    invalid, logical_path,
+};
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use spatie_db_dumper::{Bzip2Compressor, Database, DbDumper, GzipCompressor};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+pub type DumperFactory = Arc<dyn Fn(&Value) -> Result<DbDumper> + Send + Sync>;
+pub type CompressorFactory = Arc<dyn Fn(DbDumper) -> DbDumper + Send + Sync>;
+#[derive(Default)]
+pub struct DbDumperFactory {
+    pub connections: BTreeMap<String, Value>,
+    pub custom: BTreeMap<String, DumperFactory>,
+    pub compressors: BTreeMap<String, CompressorFactory>,
+}
+impl DbDumperFactory {
+    pub fn extend(&mut self, driver: impl Into<String>, factory: DumperFactory) {
+        self.custom
+            .insert(driver.into().to_ascii_lowercase(), factory);
+    }
+    pub fn create_from_connection(&self, name: &str) -> Result<DbDumper> {
+        let config = self
+            .connections
+            .get(name)
+            .ok_or_else(|| invalid(format!("database connection `{name}` is not configured")))?;
+        let mut config = if let Some(url) = config.as_str() {
+            serde_json::Map::from_iter([("url".into(), Value::String(url.into()))])
+        } else {
+            config
+                .as_object()
+                .cloned()
+                .ok_or_else(|| invalid("database connection must be an object or URL"))?
+        };
+        let read = config.remove("read");
+        // Read replicas override the base connection, never the write connection.
+        if let Some(read) = &read {
+            config.extend(
+                read.as_object()
+                    .ok_or_else(|| invalid("read connection must be an object"))?
+                    .clone(),
+            );
+        }
+        let driver = read
+            .as_ref()
+            .and_then(|r| r.get("driver"))
+            .and_then(Value::as_str)
+            .or_else(|| {
+                config
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .and_then(|url| url.split_once(':').map(|pair| pair.0))
+            })
+            .or_else(|| config.get("driver").and_then(Value::as_str))
+            .ok_or_else(|| invalid("database driver is missing"))?
+            .to_ascii_lowercase();
+        let mut dumper = if let Some(factory) = self.custom.get(&driver) {
+            factory(&Value::Object(config.clone()))?
+        } else {
+            DbDumper::new(match driver.as_str() {
+                "mysql" => Database::MySql,
+                "mariadb" => Database::MariaDb,
+                "pgsql" | "postgres" | "postgresql" => Database::PostgreSql,
+                "sqlite" | "sqlite3" => Database::Sqlite,
+                "mongodb" | "mongodb+srv" => Database::MongoDb,
+                other => {
+                    return Err(invalid(format!("unsupported database driver `{other}`")));
+                }
+            })
+        };
+        let text = |key: &str| -> Result<Option<&str>> {
+            config
+                .get(key)
+                .filter(|v| !v.is_null())
+                .map(|v| {
+                    v.as_str()
+                        .ok_or_else(|| invalid(format!("connection `{key}` must be a string")))
+                })
+                .transpose()
+        };
+        if let Some(name) = text("database")? {
+            dumper = dumper.set_db_name(name);
+        }
+        if let Some(user) = text("username")? {
+            dumper = dumper.set_user_name(user);
+        }
+        if let Some(password) = text("password")? {
+            dumper = dumper.set_password(password);
+        }
+        if let Some(host) = config.get("host") {
+            let host = host.as_array().and_then(|v| v.first()).unwrap_or(host);
+            dumper = dumper.set_host(host.as_str().ok_or_else(|| {
+                invalid("connection host must be a string or non-empty string array")
+            })?);
+        }
+        if let Some(port) = config.get("port").filter(|v| !v.is_null()) {
+            dumper = dumper.set_port(
+                port.as_u64()
+                    .or_else(|| port.as_str()?.parse().ok())
+                    .and_then(|n| u16::try_from(n).ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| invalid("port must be between 1 and 65535"))?,
+            );
+        }
+        if let Some(url) = text("url")? {
+            dumper = dumper.set_database_url(url)?;
+            if let Some(read) = read.as_ref().and_then(Value::as_object) {
+                for key in ["database", "username", "password", "host", "port"] {
+                    if let Some(value) = read.get(key).filter(|v| !v.is_null()) {
+                        let value = if key == "host" {
+                            value.as_array().and_then(|v| v.first()).unwrap_or(value)
+                        } else {
+                            value
+                        };
+                        dumper = apply_option(dumper, key, value)?;
+                    }
+                }
+            }
+        }
+        if let Some(database) = text("connect_via_database")? {
+            dumper = dumper.set_db_name(database);
+        }
+        if let Some(charset) = text("charset")? {
+            dumper = dumper.set_default_character_set(charset);
+        }
+        if let Some(socket) = text("unix_socket")? {
+            dumper = dumper.set_socket(socket);
+        }
+        if let Some(options) = config.get("dump") {
+            match options {
+                Value::Array(options) => {
+                    for option in options {
+                        dumper = apply_option(
+                            dumper,
+                            option
+                                .as_str()
+                                .ok_or_else(|| invalid("dump option list must contain strings"))?,
+                            &Value::Null,
+                        )?;
+                    }
+                }
+                Value::Object(options) => {
+                    for (name, value) in options {
+                        dumper = apply_option(dumper, name, value)?;
+                    }
+                }
+                _ => return Err(invalid("dump options must be an object or array")),
+            }
+        }
+        Ok(dumper)
+    }
+    pub fn dump(
+        &self,
+        config: &BackupConfig,
+        allowed: &[String],
+        directory: &Path,
+        now: DateTime<Utc>,
+        timeout: Option<Duration>,
+        lifecycle: &dyn Lifecycle,
+    ) -> Result<Vec<PathBuf>> {
+        let mut paths = Vec::new();
+        let mut names = HashSet::new();
+        let started = Instant::now();
+        for name in &config.source.databases {
+            if !allowed.is_empty() && !allowed.contains(name) {
+                continue;
+            }
+            let mut dumper = self.create_from_connection(name)?;
+            if let Some(timeout) = timeout {
+                let remaining = timeout
+                    .checked_sub(started.elapsed())
+                    .filter(|d| !d.is_zero())
+                    .ok_or_else(|| crate::Error::Backup("backup timeout exceeded".into()))?;
+                dumper = dumper.set_timeout(remaining);
+            }
+            if let Some(compressor) = &config.database_dump_compressor {
+                dumper = match compressor.as_str() {
+                    "gzip" => dumper.use_compressor(GzipCompressor),
+                    "bzip2" => dumper.use_compressor(Bzip2Compressor),
+                    other => self
+                        .compressors
+                        .get(other)
+                        .ok_or_else(|| invalid(format!("unknown compressor `{other}`")))?(
+                        dumper
+                    ),
+                };
+            }
+            lifecycle.dumping_database(name, &mut dumper)?;
+            lifecycle.event(
+                "DumpingDatabase",
+                json!({"connection": name, "database": dumper.get_db_name()}),
+            )?;
+            let kind = match dumper.database() {
+                Database::MySql => "mysql",
+                Database::MariaDb => "mariadb",
+                Database::PostgreSql => "postgresql",
+                Database::Sqlite => "sqlite",
+                Database::MongoDb => "mongodb",
+            };
+            let base = match config.database_dump_filename_base {
+                DumpFilenameBase::Connection => name.clone(),
+                DumpFilenameBase::Database if dumper.database() == Database::Sqlite => {
+                    format!("{name}-database")
+                }
+                DumpFilenameBase::Database => dumper.get_db_name().into(),
+            };
+            let timestamp = match &config.database_dump_file_timestamp_format {
+                Some(format) => {
+                    let timezone: chrono_tz::Tz = config
+                        .timezone
+                        .parse()
+                        .map_err(|_| invalid("invalid timezone"))?;
+                    if chrono::format::StrftimeItems::new(format)
+                        .any(|item| matches!(item, chrono::format::Item::Error))
+                    {
+                        return Err(invalid("invalid dump timestamp format"));
+                    }
+                    format!("-{}", now.with_timezone(&timezone).format(format))
+                }
+                None => String::new(),
+            };
+            let extension = if config.database_dump_file_extension.is_empty() {
+                if dumper.database() == Database::MongoDb {
+                    "archive"
+                } else {
+                    "sql"
+                }
+            } else {
+                &config.database_dump_file_extension
+            };
+            let compression = dumper.get_compressor_extension();
+            let filename = format!(
+                "{kind}-{base}{timestamp}.{extension}{}",
+                if compression.is_empty() {
+                    String::new()
+                } else {
+                    format!(".{compression}")
+                }
+            );
+            logical_path(&filename)?;
+            if filename.contains('/') {
+                return Err(invalid("database dump filename cannot contain directories"));
+            }
+            if !names.insert(filename.clone()) {
+                return Err(invalid(
+                    "database dumps would overwrite one another; use connection filename base",
+                ));
+            }
+            let path = directory.join("db-dumps").join(filename);
+            std::fs::create_dir_all(path.parent().ok_or_else(|| invalid("invalid dump path"))?)?;
+            dumper.dump_to_file(&path)?;
+            paths.push(path);
+        }
+        Ok(paths)
+    }
+}
+fn strings(value: &Value) -> Result<Vec<String>> {
+    if let Some(value) = value.as_str() {
+        return Ok(value.split(',').map(|s| s.trim().to_owned()).collect());
+    }
+    value
+        .as_array()
+        .ok_or_else(|| invalid("expected a string or array"))?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| invalid("expected an array of strings"))
+        })
+        .collect()
+}
+fn apply_option(mut dumper: DbDumper, name: &str, value: &Value) -> Result<DbDumper> {
+    let normalized = name
+        .chars()
+        .filter(|c| *c != '_' && *c != '-')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let key = normalized.strip_prefix("set").unwrap_or(&normalized);
+    let string = || {
+        value
+            .as_str()
+            .ok_or_else(|| invalid(format!("dump option `{name}` requires a string")))
+    };
+    let enabled = value.is_null() || value.as_bool() == Some(true);
+    dumper = match key {
+        "database" | "dbname" => dumper.set_db_name(string()?),
+        "username" => dumper.set_user_name(string()?),
+        "password" => dumper.set_password(string()?),
+        "host" => dumper.set_host(string()?),
+        "port" => dumper.set_port(
+            value
+                .as_u64()
+                .or_else(|| value.as_str()?.parse().ok())
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(|| invalid("port must be between 1 and 65535"))?,
+        ),
+        "databaseurl" => dumper.set_database_url(string()?)?,
+        "dumpbinarypath" => dumper.set_dump_binary_path(string()?),
+        "timeout" => dumper.set_timeout(Duration::from_secs(
+            value
+                .as_u64()
+                .ok_or_else(|| invalid("dump timeout must be an unsigned integer"))?,
+        )),
+        "includetables" => dumper.include_tables(strings(value)?),
+        "excludetables" => dumper.exclude_tables(strings(value)?),
+        "excludetablesdata" => dumper.exclude_tables_data(strings(value)?),
+        "addextraoption" | "addextraoptionafterdbname" => {
+            for option in if value.is_array() {
+                strings(value)?
+            } else {
+                vec![string()?.into()]
+            } {
+                dumper = if key == "addextraoption" {
+                    dumper.add_extra_option(option)
+                } else {
+                    dumper.add_extra_option_after_db_name(option)
+                };
+            }
+            dumper
+        }
+        "skipssl" => dumper.set_skip_ssl(
+            value
+                .as_bool()
+                .ok_or_else(|| invalid("skip_ssl must be a boolean"))?,
+        ),
+        "sslflag" => dumper.set_ssl_flag(string()?),
+        "defaultcharacterset" => dumper.set_default_character_set(string()?),
+        "gtidpurged" | "mysqlgtidpurged" => dumper.set_gtid_purged(string()?),
+        "authenticationdatabase" | "mongodbuserauth" => {
+            dumper.set_authentication_database(string()?)
+        }
+        "collection" => dumper.set_collection(string()?),
+        "socket" => dumper.set_socket(string()?),
+        "usesingletransaction" if enabled => dumper.use_single_transaction(),
+        "donotusesingletransaction" if enabled => dumper.do_not_use_single_transaction(),
+        "skipcomments" if enabled => dumper.skip_comments(),
+        "donotskipcomments" if enabled => dumper.do_not_skip_comments(),
+        "useextendedinserts" if enabled => dumper.use_extended_inserts(),
+        "donotuseextendedinserts" if enabled => dumper.do_not_use_extended_inserts(),
+        "skiplocktables" if enabled => dumper.skip_lock_tables(),
+        "donotskiplocktables" if enabled => dumper.do_not_skip_lock_tables(),
+        "usequick" if enabled => dumper.use_quick(),
+        "donotusequick" if enabled => dumper.do_not_use_quick(),
+        "donotusecolumnstatistics" if enabled => dumper.do_not_use_column_statistics(),
+        "skipautoincrement" if enabled => dumper.skip_auto_increment(),
+        "donotskipautoincrement" if enabled => dumper.do_not_skip_auto_increment(),
+        "includeroutines" if enabled => dumper.include_routines(),
+        "withoutsandboxmode" if enabled => dumper.without_sandbox_mode(),
+        "useinserts" if enabled => dumper.use_inserts(),
+        "donotcreatetables" if enabled => dumper.do_not_create_tables(),
+        "donotdumpdata" if enabled => dumper.do_not_dump_data(),
+        "useappendmode" if enabled => dumper.use_append_mode(),
+        "usesingletransaction"
+        | "donotusesingletransaction"
+        | "skipcomments"
+        | "donotskipcomments"
+        | "useextendedinserts"
+        | "donotuseextendedinserts"
+        | "skiplocktables"
+        | "donotskiplocktables"
+        | "usequick"
+        | "donotusequick"
+        | "donotusecolumnstatistics"
+        | "skipautoincrement"
+        | "donotskipautoincrement"
+        | "includeroutines"
+        | "withoutsandboxmode"
+        | "useinserts"
+        | "donotcreatetables"
+        | "donotdumpdata"
+        | "useappendmode"
+            if value.as_bool() == Some(false) =>
+        {
+            return Ok(dumper);
+        }
+        _ => return Err(invalid(format!("unknown or invalid dump option `{name}`"))),
+    };
+    Ok(dumper)
+}

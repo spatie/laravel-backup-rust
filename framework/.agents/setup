@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.cargo/bin:$PATH"
+
+if ! command -v rustup >/dev/null; then
+    curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs |
+        sh -s -- -y --profile minimal --default-toolchain stable
+fi
+
+command -v cc >/dev/null || { echo 'A C compiler is required for bundled SQLite.' >&2; exit 1; }
+rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+cargo install --locked cargo-audit --version 0.23.0
+cargo fetch --locked

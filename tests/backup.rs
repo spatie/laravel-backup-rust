@@ -1,0 +1,333 @@
+use chrono::{TimeZone, Utc};
+use spatie_backup::{
+    BackupJob, Config, FileSelection, Lifecycle, Manifest, Result, RunOptions, Storage,
+    config::{Compression, Encryption},
+    database::DbDumperFactory,
+};
+use spatie_laravel_standin::{cloud::CloudDisk, filesystem::LocalDisk};
+use std::{fs, io::Read, path::Path, sync::Arc};
+
+fn fixture() -> (tempfile::TempDir, Config, Storage) {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    fs::create_dir_all(source.join("empty")).unwrap();
+    fs::create_dir_all(source.join("excluded")).unwrap();
+    fs::write(source.join("hello.txt"), "original contents").unwrap();
+    let modified: std::time::SystemTime =
+        Utc.with_ymd_and_hms(2024, 3, 7, 12, 34, 56).unwrap().into();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(source.join("hello.txt"))
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(source.join("hello.txt"), fs::Permissions::from_mode(0o751)).unwrap();
+    }
+    fs::write(source.join(".env"), "APP_NAME=example").unwrap();
+    fs::write(source.join("excluded/secret"), "do not copy").unwrap();
+    let mut config = Config::default();
+    config.backup.source.files.include = vec![source.clone()];
+    config.backup.source.files.relative_path = Some(source.clone());
+    config.backup.source.databases.clear();
+    config.backup.source.files.exclude = vec![source.join("excluded").to_str().unwrap().into()];
+    config.backup.temporary_directory = source.join("temp");
+    config.backup.verify_backup = true;
+    let mut storage = Storage::default();
+    storage.add(
+        "local",
+        LocalDisk::new(source.join("backups"), None).unwrap(),
+    );
+    storage.add(
+        "cloud",
+        CloudDisk::new(Arc::new(object_store::memory::InMemory::new()), None).unwrap(),
+    );
+    (root, config, storage)
+}
+fn run(
+    config: &Config,
+    storage: &mut Storage,
+    options: RunOptions,
+    hooks: &dyn Lifecycle,
+) -> Result<spatie_backup::BackupReport> {
+    BackupJob {
+        config,
+        storage,
+        options,
+        lifecycle: hooks,
+        dumpers: &DbDumperFactory::default(),
+    }
+    .run(Utc.with_ymd_and_hms(2026, 11, 23, 14, 5, 6).unwrap())
+}
+#[test]
+fn encrypted_archives_round_trip_on_local_and_cloud_and_exclude_their_own_output() {
+    for encryption in [
+        Encryption::None,
+        Encryption::Aes128,
+        Encryption::Aes192,
+        Encryption::Aes256,
+        Encryption::Default,
+    ] {
+        for compression in [
+            Compression::Store,
+            Compression::Deflate,
+            Compression::Bzip2,
+            Compression::Xz,
+        ] {
+            let (_root, mut config, mut storage) = fixture();
+            config.backup.password = Some("correct horse battery staple".into());
+            config.backup.encryption = encryption;
+            config.backup.destination.compression_method = compression;
+            config.backup.destination.disks.push("cloud".into());
+            let report = run(&config, &mut storage, RunOptions::default(), &()).unwrap();
+            assert_eq!(report.successful_disks, ["local", "cloud"]);
+            let key = format!("laravel-backup/{}", report.filename);
+            let bytes = storage.disk("local").unwrap().get(&key).unwrap();
+            assert_eq!(bytes, storage.disk("cloud").unwrap().get(&key).unwrap());
+            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            assert_eq!(zip.len(), 4);
+            let entry = zip
+                .by_name_decrypt("hello.txt", b"correct horse battery staple")
+                .unwrap();
+            assert_eq!(
+                entry.last_modified().unwrap(),
+                zip::DateTime::from_date_and_time(2024, 3, 7, 12, 34, 56).unwrap()
+            );
+            #[cfg(unix)]
+            assert_eq!(entry.unix_mode().unwrap() & 0o777, 0o751);
+            drop(entry);
+            let mut restored = String::new();
+            zip.by_name_decrypt("hello.txt", b"correct horse battery staple")
+                .unwrap()
+                .read_to_string(&mut restored)
+                .unwrap();
+            assert_eq!(restored, "original contents");
+            assert!(
+                zip.by_name_decrypt(".env", b"correct horse battery staple")
+                    .is_ok()
+            );
+            assert!(zip.by_name("empty/").is_ok());
+            assert!(zip.file_names().map(|name| name.unwrap()).all(
+                |name| !name.contains("excluded")
+                    && !name.contains("temp")
+                    && !name.contains("laravel-backup")
+            ));
+            if !matches!(encryption, Encryption::None) {
+                assert!(zip.by_name_decrypt("hello.txt", b"wrong password").is_err());
+            }
+            assert_eq!(
+                fs::read_dir(&config.backup.temporary_directory)
+                    .unwrap()
+                    .count(),
+                0
+            );
+        }
+    }
+}
+struct AddFile(std::path::PathBuf);
+impl Lifecycle for AddFile {
+    fn manifest_was_created(&self, manifest: &mut Manifest) -> Result<()> {
+        manifest.add_files([self.0.clone()]);
+        Ok(())
+    }
+}
+#[test]
+fn manifest_hook_and_runtime_filters_change_archive_contents() {
+    let (root, mut config, mut storage) = fixture();
+    let extra = root.path().join("extra.txt");
+    fs::write(&extra, "extra").unwrap();
+    config.backup.destination.filename_prefix = "prefix-".into();
+    let options = RunOptions {
+        only_files: true,
+        filename: Some("my-backup.zip".into()),
+        filename_suffix: Some("extra".into()),
+        only_to_disk: Some("cloud".into()),
+        destination_path: Some("custom/path".into()),
+        exclude: vec![
+            config.backup.source.files.include[0]
+                .join(".env")
+                .to_str()
+                .unwrap()
+                .into(),
+        ],
+        ..Default::default()
+    };
+    config.backup.destination.disks.push("cloud".into());
+    let report = run(&config, &mut storage, options, &AddFile(extra)).unwrap();
+    assert_eq!(report.filename, "prefix-my-backup-extra.zip");
+    assert_eq!(report.successful_disks, ["cloud"]);
+    let bytes = storage
+        .disk("cloud")
+        .unwrap()
+        .get("custom/path/prefix-my-backup-extra.zip")
+        .unwrap();
+    let zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    assert!(
+        zip.file_names()
+            .map(|name| name.unwrap())
+            .any(|name| name.ends_with("extra.txt"))
+    );
+    assert!(
+        !zip.file_names()
+            .map(|name| name.unwrap())
+            .any(|name| name == ".env")
+    );
+}
+#[test]
+fn destination_failures_are_reported_and_cannot_succeed_if_every_disk_fails() {
+    let (_root, mut config, mut storage) = fixture();
+    config.backup.destination.disks = vec!["missing".into(), "cloud".into()];
+    assert!(run(&config, &mut storage, RunOptions::default(), &()).is_err());
+    config.backup.destination.continue_on_failure = true;
+    let report = run(&config, &mut storage, RunOptions::default(), &()).unwrap();
+    assert_eq!(report.successful_disks, ["cloud"]);
+    assert_eq!(report.failures[0].0, "missing");
+    config.backup.destination.disks = vec!["missing".into()];
+    assert!(
+        run(&config, &mut storage, RunOptions::default(), &())
+            .unwrap_err()
+            .to_string()
+            .contains("all destinations")
+    );
+    assert_eq!(
+        fs::read_dir(&config.backup.temporary_directory)
+            .unwrap()
+            .count(),
+        0
+    );
+}
+#[test]
+fn unsafe_options_empty_sources_missing_sources_and_timeouts_fail_without_publishing() {
+    let (_root, mut config, mut storage) = fixture();
+    for options in [
+        RunOptions {
+            filename: Some("../escape.zip".into()),
+            ..Default::default()
+        },
+        RunOptions {
+            only_files: true,
+            only_db: true,
+            ..Default::default()
+        },
+        RunOptions {
+            timeout: Some(0),
+            ..Default::default()
+        },
+        RunOptions {
+            only_to_disk: Some("missing".into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(run(&config, &mut storage, options, &()).is_err());
+    }
+    config.backup.source.files.include.clear();
+    assert!(run(&config, &mut storage, RunOptions::default(), &()).is_err());
+    config
+        .backup
+        .source
+        .files
+        .include
+        .push("missing-source".into());
+    assert!(run(&config, &mut storage, RunOptions::default(), &()).is_err());
+    assert!(
+        storage
+            .disk("local")
+            .unwrap()
+            .files("laravel-backup")
+            .unwrap()
+            .is_empty()
+    );
+}
+#[test]
+fn verification_reads_contents_not_just_the_central_directory() {
+    struct Corrupt;
+    impl Lifecycle for Corrupt {
+        fn zip_was_created(&self, path: &Path) -> Result<()> {
+            let mut bytes = fs::read(path)?;
+            let start = bytes
+                .windows(b"original contents".len())
+                .position(|s| s == b"original contents")
+                .unwrap();
+            bytes[start] ^= 1;
+            assert_eq!(
+                zip::ZipArchive::new(std::io::Cursor::new(&bytes))
+                    .unwrap()
+                    .len(),
+                4
+            );
+            fs::write(path, bytes)?;
+            Ok(())
+        }
+    }
+    let (_root, mut config, mut storage) = fixture();
+    config.backup.destination.compression_method = Compression::Store;
+    assert!(run(&config, &mut storage, RunOptions::default(), &Corrupt).is_err());
+    assert!(
+        storage
+            .disk("local")
+            .unwrap()
+            .files("laravel-backup")
+            .unwrap()
+            .is_empty()
+    );
+}
+#[test]
+fn cancellation_before_publication_cleans_temporary_archives() {
+    let (_root, config, mut storage) = fixture();
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    struct Cancel(Arc<std::sync::atomic::AtomicBool>);
+    impl Lifecycle for Cancel {
+        fn zip_was_created(&self, _path: &Path) -> Result<()> {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+    }
+    let error = run(
+        &config,
+        &mut storage,
+        RunOptions {
+            cancelled: Some(flag.clone()),
+            ..Default::default()
+        },
+        &Cancel(flag),
+    )
+    .unwrap_err();
+    assert!(matches!(error, spatie_backup::Error::Cancelled));
+    assert!(
+        storage
+            .disk("local")
+            .unwrap()
+            .files("laravel-backup")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        fs::read_dir(&config.backup.temporary_directory)
+            .unwrap()
+            .count(),
+        0
+    );
+}
+#[cfg(unix)]
+#[test]
+fn symlink_following_exclusions_dot_globs_and_cycles() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    fs::create_dir_all(source.join(".hidden")).unwrap();
+    fs::write(source.join(".hidden/data"), "hidden").unwrap();
+    fs::write(source.join("keep"), "keep").unwrap();
+    let external = root.path().join("outside");
+    fs::write(&external, "outside").unwrap();
+    std::os::unix::fs::symlink(&external, source.join("linked")).unwrap();
+    let mut selection = FileSelection::create([source.clone()]);
+    selection.exclude_files_from([source.join(".*").to_str().unwrap().into()]);
+    let files = selection.selected_files(&[]).unwrap();
+    assert!(files.contains(&source.join("keep")));
+    assert!(!files.iter().any(|p| p == &external || p.ends_with("data")));
+    selection.should_follow_links(true);
+    assert!(selection.selected_files(&[]).unwrap().contains(&external));
+    std::os::unix::fs::symlink(&source, source.join("cycle")).unwrap();
+    assert!(selection.selected_files(&[]).is_err());
+}
