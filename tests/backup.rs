@@ -314,11 +314,12 @@ fn cancellation_before_publication_cleans_temporary_archives() {
 #[test]
 fn symlink_following_exclusions_dot_globs_and_cycles() {
     let root = tempfile::tempdir().unwrap();
-    let source = root.path().join("source");
+    let path = root.path().canonicalize().unwrap();
+    let source = path.join("source");
     fs::create_dir_all(source.join(".hidden")).unwrap();
     fs::write(source.join(".hidden/data"), "hidden").unwrap();
     fs::write(source.join("keep"), "keep").unwrap();
-    let external = root.path().join("outside");
+    let external = path.join("outside");
     fs::write(&external, "outside").unwrap();
     std::os::unix::fs::symlink(&external, source.join("linked")).unwrap();
     let mut selection = FileSelection::create([source.clone()]);
