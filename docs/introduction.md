@@ -15,11 +15,6 @@ cargo run -- backup:run
 
 In addition to making the backup, the package can also clean up old backups, monitor the health of the backups, and show an overview of all backups.
 
-If you need to backup multiple servers, take a look at [our laravel-backup-server package](https://spatie.be/docs/laravel-backup-server/v4/introduction).
-If you need to restore the database of your backup programatically, check out [wnx/laravel-backup-restore](https://github.com/stefanzweifel/laravel-backup-restore).
-
-These packages target PHP applications and do not integrate with this crate.
-
 ## We have badges!
 
 This package is not published on crates.io. Its license is [MIT](https://github.com/spatie/laravel-backup-rust/blob/main/LICENSE.md).

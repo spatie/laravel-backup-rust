@@ -9,7 +9,7 @@ In the following example we're going to add the Pusher push notifications channe
 
 ### 1. Install the notification channel driver
 
-Implement the framework's `NotificationChannel` trait using your chosen Pusher client. The driver receives a route and a `Notification`; send `notification.data["apns"]` as the APNs payload. PHP notification-channel packages cannot be loaded into a Rust application.
+Implement the framework's `NotificationChannel` trait using your chosen Pusher client. The driver receives a route and a `Notification`; send `notification.data["apns"]` as the APNs payload.
 
 ### 2. Creating your own custom notification
 

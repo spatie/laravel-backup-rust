@@ -177,7 +177,7 @@ let config = Config {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-The unused routes can be left empty until you enable their channels. Custom notifiables and cleanup strategies are registered on the host, not named in JSON. See [PARITY.md](https://github.com/spatie/laravel-backup-rust/blob/main/PARITY.md) for the typed and host-owned replacements.
+The unused routes can be left empty until you enable their channels. Custom notifiables and cleanup strategies are registered on the host, not named in JSON.
 
 ## Configuring the backup disk
 
@@ -277,7 +277,7 @@ Learn how to [set up monitoring](monitoring-the-health-of-all-backups/overview.m
 
 `mysqldump` is used to backup MySQL databases. `pg_dump` is used to dump PostgreSQL databases. If these binaries are not installed in a default location, you can add a key named `dump.dump_binary_path` to the connection in the host configuration. **Only fill in the path to the binary**. Do not include the name of the binary itself.
 
-You can set a limit by providing a `dump.timeout` config key which specifies, in seconds, how long the command may run. Unlike the PHP package, the external dumper has no deadline by default. Zero disables the dumper deadline.
+You can set a limit by providing a `dump.timeout` config key which specifies, in seconds, how long the command may run. The external dumper has no deadline by default. Zero disables the dumper deadline.
 
 Here's an example for MySQL:
 
@@ -341,7 +341,7 @@ config.backup.database_dump_file_timestamp_format = Some("%Y-%m-%d-%H-%M-%S".int
 # assert_eq!(config.backup.database_dump_file_timestamp_format.as_deref(), Some("%Y-%m-%d-%H-%M-%S"));
 ```
 
-> This relates to the names of the database dump files **within** the overall backup `zip` file that is generated. Rust uses strftime tokens rather than PHP date tokens.
+> This relates to the names of the database dump files **within** the overall backup `zip` file that is generated. Use strftime tokens for the timestamp format.
 
 ### Base name of database dumps
 
@@ -405,4 +405,4 @@ impl YourCustomMysqlDumper {
 # assert_eq!(YourCustomMysqlDumper::create().database(), Database::MySql);
 ```
 
-Rust uses a factory callback rather than PHP inheritance. The callback can configure a native driver or select a different native binary; it returns the external db-dumper crate's builder.
+The factory callback can configure a native driver or select a different native binary; it returns the external db-dumper crate's builder.
