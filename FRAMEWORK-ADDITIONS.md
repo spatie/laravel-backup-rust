@@ -17,7 +17,7 @@
 - `notifications::MailChannel`: SMTP through a configured `lettre::SmtpTransport`; the standalone host configures STARTTLS. Text bodies include the destination property fields.
 - `notifications::WebhookChannel`: Slack attachment payloads, bounded Discord embeds, and generic JSON. Requests have a 30-second timeout, reject redirects, and propagate HTTP errors. Channel customization remains behind `NotificationChannel`.
 - `scheduling::LocalScheduler`: validates cron/timezones, runs due registered commands, and deduplicates a minute within the scheduler instance. It is not a durable scheduler or an overlap lock.
-- `locking::FileLocks`: OS advisory locks released on guard drop. A common directory is required; unrelated local disks do not coordinate multiple servers.
+- `locking::FileLocks`: OS advisory locks released on guard drop. Contention is recognized using `fs2`'s platform-specific error code; other I/O errors propagate. A common directory is required; unrelated local disks do not coordinate multiple servers.
 - `adapters::FileReporter`: append-only JSON-lines command reports. It does not create missing parent directories, rotate logs, redact custom messages or synchronize independent writers.
 
 ## Provenance

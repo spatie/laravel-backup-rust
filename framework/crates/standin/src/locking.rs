@@ -35,7 +35,7 @@ impl AtomicLocks for FileLocks {
             .map_err(backend)?;
         match fs2::FileExt::try_lock_exclusive(&file) {
             Ok(()) => Ok(Some(Box::new(FileGuard(file)))),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(e) if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() => Ok(None),
             Err(e) => Err(backend(e)),
         }
     }
