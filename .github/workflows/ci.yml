@@ -1,42 +1,67 @@
-name: Tests
+name: CI
 on: [push, pull_request]
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+
 jobs:
   test:
+    name: Stable / ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        rust: [stable, '1.89.0']
     runs-on: ${{ matrix.os }}
-    env:
-      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: ${{ matrix.rust }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - run: cargo test --locked --all-features
+      - run: cargo test --locked --doc --all-features
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y sqlite3 gzip bzip2
       - if: runner.os == 'Linux'
         run: cargo test --locked --test database -- --ignored
       - run: cargo test --locked --manifest-path framework/Cargo.toml
+      - run: cargo test --locked --manifest-path framework/Cargo.toml --workspace --doc
       - run: cargo fmt --manifest-path framework/Cargo.toml --all --check
       - run: cargo clippy --locked --manifest-path framework/Cargo.toml --workspace --all-targets -- -D warnings
       - run: cargo doc --locked --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
-  security:
+      - run: cargo doc --locked --manifest-path framework/Cargo.toml --workspace --no-deps
+  msrv:
+    name: MSRV / 1.89.0
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.89.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --all-targets --all-features
+      - run: cargo test --locked --doc --all-features
+      - run: cargo test --locked --manifest-path framework/Cargo.toml --workspace --all-targets
+      - run: cargo test --locked --manifest-path framework/Cargo.toml --workspace --doc
+  audit:
+    name: Security audit
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-audit
       - run: cargo audit
       - run: cargo audit --file framework/Cargo.lock

@@ -7,6 +7,11 @@ license = "MIT"
 description = "Back up application files and databases, clean old backups and monitor their health"
 repository = "https://github.com/spatie/laravel-backup-rust"
 publish = false
+authors = ["Spatie <info@spatie.be>"]
+documentation = "https://github.com/spatie/laravel-backup-rust/tree/main/docs"
+readme = "README.md"
+keywords = ["spatie", "backup"]
+categories = ["filesystem"]
 
 [dependencies]
 spatie-db-dumper = { git = "https://github.com/spatie/db-dumper-rust.git", rev = "630793308a903a4063f715d282c9c6561c6e2040" }
