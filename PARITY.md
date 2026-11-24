@@ -2,7 +2,7 @@
 
 This port follows `spatie/laravel-backup` at `b177b4476871606828095f020b3b2b632cdcddcd`. The documentation keeps every upstream Markdown page, its section order and its headings. Rust examples replace the PHP examples at the corresponding locations. The guide is v1; the local crate is `spatie-backup` 0.1.0, Rust 2024, minimum Rust 1.89. It is not published.
 
-Database execution belongs to `spatie-db-dumper`, not this package. The dependency is pinned to `spatie/db-dumper-rust` at `e47b1d30d260bbc4cf7699268b4e09e9c46a1030`. See its [complete driver/options/safety mapping](https://github.com/spatie/db-dumper-rust/blob/e47b1d30d260bbc4cf7699268b4e09e9c46a1030/PARITY.md), including the MySQL table-data exclusion fix. No dumping implementation has been copied into the backup package.
+Database execution belongs to `spatie-db-dumper`, not this package. The dependency is pinned to `spatie/db-dumper-rust` at `0a099332bb9a1c3d5be5825b6f5fe1db3bee61ab`. See its [complete driver/options/safety mapping](https://github.com/spatie/db-dumper-rust/blob/0a099332bb9a1c3d5be5825b6f5fe1db3bee61ab/PARITY.md), including the MySQL table-data exclusion fix. No dumping implementation has been copied into the backup package.
 
 ## Feature mapping
 

@@ -9,7 +9,7 @@ repository = "https://github.com/spatie/laravel-backup-rust"
 publish = false
 
 [dependencies]
-spatie-db-dumper = { git = "https://github.com/spatie/db-dumper-rust.git", rev = "e47b1d30d260bbc4cf7699268b4e09e9c46a1030" }
+spatie-db-dumper = { git = "https://github.com/spatie/db-dumper-rust.git", rev = "0a099332bb9a1c3d5be5825b6f5fe1db3bee61ab" }
 spatie-laravel-contracts = { path = "framework/crates/contracts" }
 spatie-laravel-standin = { path = "framework/crates/standin" }
 serde = { version = "1", features = ["derive"] }

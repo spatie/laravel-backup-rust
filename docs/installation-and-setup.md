@@ -5,12 +5,14 @@ weight: 5
 
 ## Basic installation
 
-You can install this package using a local path dependency:
+You can install this package via Git:
 
 ```toml
 [dependencies]
-spatie-backup = { path = "../laravel-backup-rust" }
+spatie-backup = { git = "https://github.com/spatie/laravel-backup-rust.git", branch = "main" }
 ```
+
+Access to the private repository is required. Commit your application's `Cargo.lock` to keep its dependency revisions pinned.
 
 Register `BackupServiceProvider` with your host. The standalone command does not need a service provider.
 
