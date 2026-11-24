@@ -64,13 +64,18 @@ impl NotificationChannel for WebhookChannel {
                 payload[*key] = value.clone();
             }
         }
-        self.client
+        let response = self
+            .client
             .post(url)
             .json(&payload)
             .send()
-            .map_err(backend)?
-            .error_for_status()
-            .map_err(backend)?;
+            .map_err(|error| backend(error.without_url()))?;
+        if !response.status().is_success() {
+            return Err(Error::Backend(format!(
+                "webhook returned HTTP {}",
+                response.status()
+            )));
+        }
         Ok(())
     }
 }

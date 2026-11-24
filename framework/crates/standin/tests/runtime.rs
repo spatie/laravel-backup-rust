@@ -138,6 +138,26 @@ fn singletons_cannot_capture_cached_scoped_values_through_transients() -> Result
     Ok(())
 }
 
+#[test]
+fn a_panicking_factory_does_not_poison_later_resolutions() -> Result<()> {
+    struct Retried;
+    let mut container = LocalContainer::default();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    bind(&mut container, Lifetime::Singleton, move |_| {
+        assert_ne!(attempts.fetch_add(1, Ordering::SeqCst), 0, "factory panic");
+        Ok(Retried)
+    })?;
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| resolve::<Retried>(
+            &container
+        )))
+        .is_err()
+    );
+    let retried = resolve::<Retried>(&container)?;
+    assert!(Arc::ptr_eq(&retried, &resolve::<Retried>(&container)?));
+    Ok(())
+}
+
 struct ScopeCommand;
 
 impl Command for ScopeCommand {

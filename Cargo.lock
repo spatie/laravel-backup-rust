@@ -1989,7 +1989,7 @@ dependencies = [
 [[package]]
 name = "spatie-db-dumper"
 version = "0.1.0"
-source = "git+https://github.com/spatie/db-dumper-rust.git?rev=0a099332bb9a1c3d5be5825b6f5fe1db3bee61ab#0a099332bb9a1c3d5be5825b6f5fe1db3bee61ab"
+source = "git+https://github.com/spatie/db-dumper-rust.git?rev=630793308a903a4063f715d282c9c6561c6e2040#630793308a903a4063f715d282c9c6561c6e2040"
 dependencies = [
  "percent-encoding",
  "same-file",

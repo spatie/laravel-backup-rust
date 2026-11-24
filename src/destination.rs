@@ -90,11 +90,13 @@ impl BackupDestination {
             .disk(&self.disk_name)?
             .list_metadata(&self.backup_name)?
         {
-            if !entry.path.starts_with(&prefix) || !entry.path.ends_with(".zip") {
+            let Some(basename) = entry.path.strip_prefix(&prefix) else {
+                continue;
+            };
+            if basename.contains('/') || !basename.ends_with(".zip") {
                 continue;
             }
             logical_path(&entry.path)?;
-            let basename = entry.path.rsplit('/').next().unwrap_or_default();
             let date = NaiveDateTime::parse_from_str(basename, "%Y-%m-%d-%H-%M-%S.zip")
                 .ok()
                 .and_then(|date| timezone.from_local_datetime(&date).earliest())

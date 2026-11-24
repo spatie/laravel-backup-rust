@@ -23,6 +23,24 @@ fn backups(dates: &[&str]) -> BackupCollection {
             .collect(),
     )
 }
+
+#[test]
+fn newest_backup_counts_as_the_retained_backup_in_its_calendar_bucket() {
+    let inventory = backups(&["2026-11-23T11:00:00Z", "2026-11-23T10:00:00Z"]);
+    let strategy = DefaultStrategy(StrategyConfig {
+        keep_all_backups_for_days: 0,
+        keep_daily_backups_for_days: 3,
+        delete_oldest_backups_when_using_more_megabytes_than: None,
+        ..Default::default()
+    });
+    assert_eq!(
+        strategy
+            .deletions(&inventory, date("2026-11-23T12:00:00Z"), chrono_tz::UTC)
+            .unwrap(),
+        ["app/1.zip"]
+    );
+}
+
 #[test]
 fn tiered_retention_uses_calendar_days_weeks_months_years_and_preserves_newest() {
     let inventory = backups(&[
@@ -142,6 +160,7 @@ fn inventory_cleanup_and_reachability_are_observable_through_disk_contracts() {
     for key in [
         "app/2020-01-01-00-00-00.zip",
         "app/2026-11-23-10-00-00.zip",
+        "app/nested/2020-01-01-00-00-00.zip",
         "application/2020-01-01-00-00-00.zip",
         "app/not-a-backup.txt",
     ] {
@@ -167,6 +186,13 @@ fn inventory_cleanup_and_reachability_are_observable_through_disk_contracts() {
     )
     .unwrap();
     assert_eq!(removed, ["app/2020-01-01-00-00-00.zip"]);
+    assert!(
+        storage
+            .disk("local")
+            .unwrap()
+            .get("app/nested/2020-01-01-00-00-00.zip")
+            .is_ok()
+    );
     assert!(
         storage
             .disk("local")

@@ -23,7 +23,12 @@ fn webhook_channels_send_localized_payloads_and_propagate_http_failure() {
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let mut bodies = Vec::new();
-            for status in ["200 OK", "500 Internal Server Error"] {
+            for status in [
+                "200 OK",
+                "500 Internal Server Error",
+                "302 Found",
+                "307 Temporary Redirect",
+            ] {
                 let (stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(10)))
@@ -64,7 +69,7 @@ fn webhook_channels_send_localized_payloads_and_propagate_http_failure() {
             spatie_backup::notifications::NotificationsConfig {
                 routes: std::collections::BTreeMap::from([(
                     name.into(),
-                    json!({"url": format!("http://{address}"), "username": "backup-bot"}),
+                    json!({"url": format!("http://{address}/route-secret"), "username": "backup-bot"}),
                 )]),
                 ..Default::default()
             },
@@ -76,7 +81,12 @@ fn webhook_channels_send_localized_payloads_and_propagate_http_failure() {
         handler
             .event("BackupWasSuccessful", payload.clone())
             .unwrap();
-        assert!(handler.event("BackupWasSuccessful", payload).is_err());
+        for _ in 0..3 {
+            let error = handler
+                .event("BackupWasSuccessful", payload.clone())
+                .unwrap_err();
+            assert!(!error.to_string().contains("route-secret"), "{error}");
+        }
         let bodies = server.join().unwrap();
         if name == "webhook" {
             assert_eq!(bodies[0]["type"], "backup_successful");
@@ -95,6 +105,28 @@ fn webhook_channels_send_localized_payloads_and_propagate_http_failure() {
         }
     }
 }
+
+#[test]
+fn webhook_transport_failures_do_not_expose_access_tokens_in_the_url() {
+    let channel = WebhookChannel::new(WebhookKind::Json).unwrap();
+    let notification = DefaultNotification {
+        locale: "en".into(),
+        application_name: "My application".into(),
+    }
+    .make(&Event {
+        name: "BackupWasSuccessful".into(),
+        payload: json!({}),
+    })
+    .unwrap();
+    let error = channel
+        .send(
+            &json!({"url": "http://127.0.0.1:0/route-secret"}),
+            &notification,
+        )
+        .unwrap_err();
+    assert!(!error.to_string().contains("route-secret"), "{error}");
+}
+
 #[test]
 fn mail_reaches_an_smtp_server_with_subject_recipients_and_body() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

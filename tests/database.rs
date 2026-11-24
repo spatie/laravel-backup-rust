@@ -94,7 +94,7 @@ fn database_dump_is_filtered_compressed_archived_and_restorable() {
     let source = root.path().join("source.sqlite");
     sqlite(
         &source,
-        "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO users VALUES(3,'Alice'),(8,'literal; quote '' data'); CREATE TABLE secrets(value TEXT); INSERT INTO secrets VALUES('excluded');",
+        "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO users VALUES(3,'Alice'),(8,'literal; quote '' data'); CREATE TABLE secrets(value TEXT); INSERT INTO secrets VALUES('excluded'); CREATE TABLE sqlitex_data(value TEXT); INSERT INTO sqlitex_data VALUES('keep this table');",
     );
     for compressor in [None, Some("gzip"), Some("bzip2")] {
         let mut config = Config::default();
@@ -164,6 +164,10 @@ fn database_dump_is_filtered_compressed_archived_and_restorable() {
         assert_eq!(
             sqlite(&restored, "SELECT id,name FROM users ORDER BY id;"),
             "3|Alice\n8|literal; quote ' data\n"
+        );
+        assert_eq!(
+            sqlite(&restored, "SELECT value FROM sqlitex_data;"),
+            "keep this table\n"
         );
         assert_eq!(
             sqlite(

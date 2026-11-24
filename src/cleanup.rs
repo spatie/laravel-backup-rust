@@ -47,7 +47,7 @@ impl CleanupStrategy for DefaultStrategy {
             .ok_or_else(|| invalid("retention date overflow"))?;
         let mut groups = HashSet::new();
         let mut deletions = HashSet::new();
-        for backup in backups.0.iter().skip(1) {
+        for backup in &backups.0 {
             let date = backup.date.with_timezone(&timezone);
             if date > all {
                 continue;
@@ -67,6 +67,9 @@ impl CleanupStrategy for DefaultStrategy {
             if !groups.insert(key) {
                 deletions.insert(backup.path.clone());
             }
+        }
+        if let Some(newest) = backups.newest() {
+            deletions.remove(&newest.path);
         }
         if let Some(maximum) = cfg.delete_oldest_backups_when_using_more_megabytes_than {
             let max = maximum

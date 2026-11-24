@@ -68,6 +68,14 @@ pub struct LocalContainer {
     resolving: RefCell<Vec<(TypeId, Lifetime)>>,
 }
 
+struct ResolutionGuard<'a>(&'a RefCell<Vec<(TypeId, Lifetime)>>);
+
+impl Drop for ResolutionGuard<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().pop();
+    }
+}
+
 impl Container for LocalContainer {
     fn bind(&mut self, id: TypeId, name: &'static str, binding: Binding) -> Result<()> {
         if self.bindings.contains_key(&id) {
@@ -109,9 +117,8 @@ impl Container for LocalContainer {
             return Ok(service);
         }
         self.resolving.borrow_mut().push((id, binding.lifetime));
-        let result = (binding.factory)(self);
-        self.resolving.borrow_mut().pop();
-        let service = result?;
+        let _guard = ResolutionGuard(&self.resolving);
+        let service = (binding.factory)(self)?;
         match binding.lifetime {
             Lifetime::Singleton => {
                 self.singletons.borrow_mut().insert(id, service.clone());
