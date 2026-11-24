@@ -1,6 +1,6 @@
 use chrono::{TimeZone, Utc};
 use spatie_backup::{
-    BackupJob, Config, FileSelection, Lifecycle, Manifest, Result, RunOptions, Storage,
+    BackupJob, Config, Lifecycle, Manifest, Result, RunOptions, Storage,
     config::{Compression, Encryption},
     database::DbDumperFactory,
 };
@@ -313,6 +313,8 @@ fn cancellation_before_publication_cleans_temporary_archives() {
 #[cfg(unix)]
 #[test]
 fn symlink_following_exclusions_dot_globs_and_cycles() {
+    use spatie_backup::FileSelection;
+
     let root = tempfile::tempdir().unwrap();
     let path = root.path().canonicalize().unwrap();
     let source = path.join("source");
