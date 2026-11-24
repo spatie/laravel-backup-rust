@@ -177,7 +177,7 @@ let config = Config {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-The unused routes can be left empty until you enable their channels. Custom notifiables and cleanup strategies are registered on the host, not named in JSON. See [PARITY.md](../PARITY.md) for the typed and host-owned replacements.
+The unused routes can be left empty until you enable their channels. Custom notifiables and cleanup strategies are registered on the host, not named in JSON. See [PARITY.md](https://github.com/spatie/laravel-backup-rust/blob/main/PARITY.md) for the typed and host-owned replacements.
 
 ## Configuring the backup disk
 

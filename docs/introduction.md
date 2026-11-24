@@ -22,4 +22,4 @@ These packages target PHP applications and do not integrate with this crate.
 
 ## We have badges!
 
-This package is not published on crates.io. Its license is [MIT](../LICENSE.md).
+This package is not published on crates.io. Its license is [MIT](https://github.com/spatie/laravel-backup-rust/blob/main/LICENSE.md).
