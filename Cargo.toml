@@ -1,5 +1,5 @@
 [package]
-name = "spatie-backup"
+name = "spatie-laravel-backup"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
@@ -13,7 +13,11 @@ readme = "README.md"
 keywords = ["spatie", "backup"]
 categories = ["filesystem"]
 
+[lib]
+name = "spatie_backup"
+
 [dependencies]
+spatie-laravel-package-tools = { git = "https://github.com/spatie/laravel-package-tools-rust", rev = "f5a00d0986f79b9270a9269739f67baa942b23e1" }
 spatie-db-dumper = "1.0.1"
 laravel = { package = "laravel-rust", version = "=0.1.0", default-features = false, features = ["database-sqlite"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs"] }

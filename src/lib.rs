@@ -6,6 +6,7 @@ pub mod commands;
 pub mod config;
 pub mod database;
 pub mod destination;
+pub mod events;
 pub mod monitor;
 pub mod notifications;
 pub mod provider;
@@ -13,7 +14,7 @@ pub mod provider;
 pub use backup::{BackupJob, BackupReport, FileSelection, Lifecycle, Manifest, RunOptions};
 pub use config::Config;
 pub use destination::{Backup, BackupCollection, BackupDestination, Storage};
-pub use provider::BackupServiceProvider;
+pub use provider::service_provider;
 
 #[cfg(doctest)]
 mod guide {

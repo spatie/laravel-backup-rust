@@ -152,6 +152,45 @@ fn age_and_size_checks_disagree_at_their_exact_boundaries() {
             .check_health(&inventory, now, 1.999)
             .is_err()
     );
+    // PHP MaximumAgeInDaysTest: fractional days must not be truncated to whole days.
+    for (days, seconds) in [(1.0 / 24.0, 3600), (1.5, 129600)] {
+        let latest = backups(&["2026-11-23T12:00:00Z"]);
+        assert!(
+            MaximumAgeInDays
+                .check_health(&latest, now + chrono::Duration::seconds(seconds - 1), days)
+                .is_ok()
+        );
+        assert!(
+            MaximumAgeInDays
+                .check_health(&latest, now + chrono::Duration::seconds(seconds), days)
+                .is_err()
+        );
+        assert!(
+            MaximumAgeInDays
+                .check_health(&latest, now + chrono::Duration::seconds(seconds + 1), days)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn expired_storage_does_not_count_against_retained_backups() {
+    // PHP CleanupCommandTest: expired files are already removed before enforcing the storage cap.
+    let inventory = backups(&[
+        "2026-11-22T12:00:00Z",
+        "2026-11-21T12:00:00Z",
+        "2016-11-23T12:00:00Z",
+    ]);
+    let strategy = DefaultStrategy(StrategyConfig {
+        delete_oldest_backups_when_using_more_megabytes_than: Some(2),
+        ..Default::default()
+    });
+    assert_eq!(
+        strategy
+            .deletions(&inventory, date("2026-11-23T12:00:00Z"), chrono_tz::UTC)
+            .unwrap(),
+        ["app/2.zip"]
+    );
 }
 #[laravel::test(app = common::app)]
 async fn inventory_cleanup_and_reachability_are_observable_through_real_disks() {

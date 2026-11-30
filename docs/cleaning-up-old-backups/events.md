@@ -3,7 +3,7 @@ title: Events
 weight: 2
 ---
 
-These events are fired during the cleanup process.
+These types in `spatie_backup::events` are dispatched through Laravel during cleanup, including when notifications are disabled.
 
 ## CleanupWasSuccessful
 

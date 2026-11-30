@@ -18,8 +18,8 @@ use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOp
 /// Mutable lifecycle hooks supplement the framework's observational event bus.
 #[async_trait::async_trait]
 pub trait Lifecycle: Send + Sync {
-    fn with_config(&self, _config: &Config) -> Option<std::sync::Arc<dyn Lifecycle>> {
-        None
+    fn with_config(&self, _config: &Config) -> Result<Option<std::sync::Arc<dyn Lifecycle>>> {
+        Ok(None)
     }
     async fn event(&self, _name: &str, _payload: Value) -> Result<()> {
         Ok(())

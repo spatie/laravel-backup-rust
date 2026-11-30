@@ -6,7 +6,7 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
         .transpose()?;
     Ok(laravel::Application::configure()
         .with_providers(|providers| {
-            providers.add(spatie_backup::BackupServiceProvider);
+            providers.add(spatie_backup::service_provider());
         })
         .with_config(move |config, _| {
             if let Some(backup) = backup {

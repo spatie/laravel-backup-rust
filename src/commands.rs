@@ -144,15 +144,16 @@ impl BackupManager {
         now: DateTime<Utc>,
     ) -> Result<(u8, String)> {
         let common = command.common();
-        let config = if let Some(path) = &common.config {
+        let mut config = if let Some(path) = &common.config {
             serde_json::from_reader(std::fs::File::open(path)?)?
         } else {
             self.config.clone()
         };
+        config.resolve_paths(&laravel::config().app.base_path)?;
         config.validate()?;
         let fallback = DefaultStrategy(config.cleanup.default_strategy.clone());
         let strategy = self.cleanup_strategy.as_deref().unwrap_or(&fallback);
-        let configured_lifecycle = self.lifecycle.with_config(&config);
+        let configured_lifecycle = self.lifecycle.with_config(&config)?;
         let active_lifecycle = configured_lifecycle
             .as_deref()
             .unwrap_or(self.lifecycle.as_ref());
@@ -172,22 +173,36 @@ impl BackupManager {
             return Err(invalid("tries must be at least one"));
         }
         for attempt in 0..tries {
-            tracing::info!(
-                backup_name = config.backup.name,
-                attempt = attempt + 1,
-                "Starting backup command"
-            );
+            if config.log_enabled {
+                tracing::info!(
+                    target: "spatie_backup",
+                    backup_name = config.backup.name,
+                    attempt = attempt + 1,
+                    "Starting backup command"
+                );
+            }
             let result = match command {
-                BackupCommand::Run { options, .. } => BackupJob {
-                    config: &config,
-                    storage: &mut self.storage,
-                    lifecycle,
-                    options: options.clone(),
-                    dumpers: &self.dumpers,
+                BackupCommand::Run { options, .. } => {
+                    let mut options = options.clone();
+                    let base_path = laravel::config().app.base_path.clone();
+                    for path in &mut options.exclude {
+                        *path = base_path
+                            .join(&*path)
+                            .to_str()
+                            .ok_or_else(|| invalid("exclude path must be UTF-8"))?
+                            .to_owned();
+                    }
+                    BackupJob {
+                        config: &config,
+                        storage: &mut self.storage,
+                        lifecycle,
+                        options,
+                        dumpers: &self.dumpers,
+                    }
+                    .run(now)
+                    .await
+                    .and_then(|report| Ok((0, serde_json::to_string_pretty(&report)?)))
                 }
-                .run(now)
-                .await
-                .and_then(|report| Ok((0, serde_json::to_string_pretty(&report)?))),
                 BackupCommand::Clean { .. } => {
                     cleanup::clean(&config, &mut self.storage, strategy, lifecycle, now)
                         .await
@@ -206,11 +221,14 @@ impl BackupManager {
                     Ok((code, serde_json::to_string_pretty(&statuses)?))
                 }
             };
-            tracing::info!(
-                backup_name = config.backup.name,
-                success = matches!(&result, Ok((0, _))),
-                "Backup command completed"
-            );
+            if config.log_enabled {
+                tracing::info!(
+                    target: "spatie_backup",
+                    backup_name = config.backup.name,
+                    success = matches!(&result, Ok((0, _))),
+                    "Backup command completed"
+                );
+            }
             match result {
                 Ok(output) => return Ok(output),
                 Err(error) if attempt + 1 == tries || matches!(error, crate::Error::Cancelled) => {

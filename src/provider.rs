@@ -3,32 +3,33 @@ use crate::{
     commands::{BackupCommand, BackupManager, CommonOptions},
 };
 use laravel::{
-    config::Env,
     console::{Console, clap},
-    container::{Inject, Registrar},
+    container::Inject,
     foundation::ServiceProvider,
 };
+use spatie_package_tools::Package;
 use tokio::sync::Mutex;
 
 /// Installs the backup config section, manager, and four Laravel console commands.
-pub struct BackupServiceProvider;
-
-impl ServiceProvider for BackupServiceProvider {
-    fn config(&self, config: &mut laravel::config::Config, env: &Env) {
-        let mut backup = Config::default();
-        backup.backup.source.databases = vec![config.database.default.clone()];
-        backup.backup.password = env.get("BACKUP_ARCHIVE_PASSWORD");
-        config.set(backup);
-    }
-
-    fn register(&self, app: &mut Registrar) {
-        app.bind(async |_| Ok(Mutex::new(BackupManager::from_framework()?)));
-        app.commands()
-            .add::<Run>()
-            .add::<Clean>()
-            .add::<Monitor>()
-            .add::<List>();
-    }
+pub fn service_provider() -> impl ServiceProvider {
+    Package::new("backup")
+        .config(|config, env| {
+            let mut backup = Config::default();
+            backup.backup.name = env.get("APP_NAME").unwrap_or(backup.backup.name);
+            backup.monitor_backups[0].name = backup.backup.name.clone();
+            backup.backup.source.databases = vec![config.database.default.clone()];
+            backup.backup.password = env.get("BACKUP_ARCHIVE_PASSWORD");
+            backup.notifications.application_name =
+                format!("{} ({})", config.app.name, config.app.env);
+            config.set(backup);
+        })
+        .register(|app| {
+            app.bind(async |_| Ok(Mutex::new(BackupManager::from_framework()?)));
+        })
+        .command::<Run>()
+        .command::<Clean>()
+        .command::<Monitor>()
+        .command::<List>()
 }
 
 #[derive(clap::Parser)]

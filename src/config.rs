@@ -1,6 +1,9 @@
 use crate::{Result, invalid, logical_path};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -9,6 +12,7 @@ pub struct Config {
     pub notifications: crate::notifications::NotificationsConfig,
     pub monitor_backups: Vec<MonitoredBackupConfig>,
     pub cleanup: CleanupConfig,
+    pub log_enabled: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -17,6 +21,7 @@ impl Default for Config {
             notifications: crate::notifications::NotificationsConfig::default(),
             monitor_backups: vec![MonitoredBackupConfig::default()],
             cleanup: CleanupConfig::default(),
+            log_enabled: true,
         }
     }
 }
@@ -201,6 +206,27 @@ impl Default for StrategyConfig {
     }
 }
 impl Config {
+    /// Resolve source and temporary paths against the application's root, not its process CWD.
+    pub(crate) fn resolve_paths(&mut self, base_path: &Path) -> Result<()> {
+        let base_path = std::path::absolute(base_path)?;
+        let files = &mut self.backup.source.files;
+        for path in &mut files.include {
+            *path = base_path.join(&*path);
+        }
+        for path in &mut files.exclude {
+            *path = base_path
+                .join(&*path)
+                .to_str()
+                .ok_or_else(|| invalid("exclude path must be UTF-8"))?
+                .to_owned();
+        }
+        if let Some(path) = &mut files.relative_path {
+            *path = base_path.join(&*path);
+        }
+        self.backup.temporary_directory = base_path.join(&self.backup.temporary_directory);
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
         logical_path(&self.backup.name)?;
         if !(0..=9).contains(&self.backup.destination.compression_level) {

@@ -3,10 +3,15 @@ use crate::{
     backup::{Lifecycle, Manifest},
     invalid,
 };
-use laravel::notification::{Mail, ReceivesMail, ToMail};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
+
+mod channels;
+mod config;
+pub use channels::{Discord, Recipient, Webhook};
+pub use config::{
+    DiscordConfig, MailConfig, MailSender, NotificationsConfig, SlackConfig, WebhookConfig,
+};
 
 /// A backup lifecycle event, dispatched by Laravel's typed event dispatcher.
 #[derive(Clone, Debug)]
@@ -32,63 +37,13 @@ pub struct Notification {
     pub data: Value,
 }
 
-pub struct Recipient(pub String);
-impl ReceivesMail for Recipient {
-    fn mail_address(&self) -> Option<laravel::mail::Address> {
-        Some(laravel::mail::Address::new(&self.0))
-    }
-}
-impl laravel::notification::Notification<Recipient> for Notification {
-    type Channels = Mail;
-}
-impl ToMail<Recipient> for Notification {
-    fn mail(&self, _: &Recipient) -> laravel::Result<impl laravel::mail::Mailable> {
-        let fields = self
-            .fields
-            .iter()
-            .map(|(key, value)| format!("{key}: {value}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        Ok(laravel::mail::Message::new()
-            .subject(&self.subject)
-            .text(format!("{}\n\n{}\n\n{fields}", self.title, self.body)))
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct NotificationsConfig {
-    pub notifications: BTreeMap<String, Vec<String>>,
-    pub routes: BTreeMap<String, Value>,
-    pub locale: String,
-    pub application_name: String,
-}
-impl Default for NotificationsConfig {
-    fn default() -> Self {
-        Self {
-            notifications: [
-                "BackupHasFailed",
-                "BackupWasSuccessful",
-                "CleanupHasFailed",
-                "CleanupWasSuccessful",
-                "HealthyBackupWasFound",
-                "UnhealthyBackupWasFound",
-            ]
-            .into_iter()
-            .map(|event| (event.into(), vec!["mail".into()]))
-            .collect(),
-            routes: BTreeMap::from([("mail".into(), json!({"to": "your@example.com"}))]),
-            locale: "en".into(),
-            application_name: "Laravel (production)".into(),
-        }
-    }
-}
 pub trait NotificationFactory: Send + Sync {
     fn make(&self, event: &Event) -> Result<Notification>;
 }
 pub struct DefaultNotification {
     pub locale: String,
     pub application_name: String,
+    pub timezone: chrono_tz::Tz,
 }
 impl NotificationFactory for DefaultNotification {
     fn make(&self, event: &Event) -> Result<Notification> {
@@ -161,6 +116,17 @@ impl NotificationFactory for DefaultNotification {
                 body.push_str(&format!("\n{error}"));
             } else {
                 let no_backups = translate(&self.locale, "no_backups_info", &BTreeMap::new())?;
+                let backup_date = |backup: &Value| -> Result<String> {
+                    let Some(date) = backup["date"].as_str() else {
+                        return Ok(no_backups.clone());
+                    };
+                    Ok(date
+                        .parse::<chrono::DateTime<chrono::Utc>>()
+                        .map_err(|error| invalid(error.to_string()))?
+                        .with_timezone(&self.timezone)
+                        .format("%Y/%m/%d %H:%M:%S")
+                        .to_string())
+                };
                 for (key, value) in [
                     (
                         "newest_backup_size",
@@ -174,20 +140,8 @@ impl NotificationFactory for DefaultNotification {
                         "total_storage_used",
                         human_size(summary["size"].as_u64().unwrap_or(0)),
                     ),
-                    (
-                        "newest_backup_date",
-                        summary["newest"]["date"]
-                            .as_str()
-                            .unwrap_or(&no_backups)
-                            .into(),
-                    ),
-                    (
-                        "oldest_backup_date",
-                        summary["oldest"]["date"]
-                            .as_str()
-                            .unwrap_or(&no_backups)
-                            .into(),
-                    ),
+                    ("newest_backup_date", backup_date(&summary["newest"])?),
+                    ("oldest_backup_date", backup_date(&summary["oldest"])?),
                 ] {
                     fields.push((translate(&self.locale, key, &BTreeMap::new())?, value));
                 }
@@ -249,6 +203,7 @@ pub fn translate(locale: &str, key: &str, replacements: &BTreeMap<&str, &str>) -
 #[derive(Clone)]
 pub struct EventHandler {
     pub config: NotificationsConfig,
+    pub timezone: chrono_tz::Tz,
     pub notifications: BTreeMap<String, Arc<dyn NotificationFactory>>,
     pub hooks: Arc<dyn Lifecycle>,
     pub disabled: bool,
@@ -257,6 +212,7 @@ impl EventHandler {
     pub fn new(config: NotificationsConfig) -> Self {
         Self {
             config,
+            timezone: chrono_tz::UTC,
             notifications: BTreeMap::new(),
             hooks: Arc::new(()),
             disabled: false,
@@ -272,39 +228,38 @@ impl EventHandler {
                     DefaultNotification {
                         locale: self.config.locale.clone(),
                         application_name: self.config.application_name.clone(),
+                        timezone: self.timezone,
                     }
                     .make(event)
                 },
                 |factory| factory.make(event),
             )?;
             for channel in channels {
-                if channel != "mail" {
-                    return Err(invalid(format!(
-                        "unsupported backup notification channel `{channel}`; use Laravel listeners for custom notifications"
-                    )));
-                }
-                let route = self
-                    .config
-                    .routes
-                    .get(channel)
-                    .ok_or_else(|| invalid("mail notification route is not configured"))?;
-                let recipients: Vec<String> = match &route["to"] {
-                    Value::String(address) => vec![address.clone()],
-                    Value::Array(addresses) => addresses
-                        .iter()
-                        .map(|address| {
-                            address
-                                .as_str()
-                                .map(str::to_owned)
-                                .ok_or_else(|| invalid("mail recipients must be strings"))
-                        })
-                        .collect::<Result<_>>()?,
-                    _ => return Err(invalid("mail route requires `to`")),
+                let recipients: Vec<_> = match channel.as_str() {
+                    "mail" => {
+                        if self.config.mail.to.is_empty() {
+                            return Err(invalid("mail recipients must not be empty"));
+                        }
+                        self.config
+                            .mail
+                            .to
+                            .iter()
+                            .map(|address| Recipient::Mail {
+                                address: address.clone(),
+                                from: self.config.mail.from.clone(),
+                            })
+                            .collect()
+                    }
+                    "slack" => vec![Recipient::Slack(self.config.slack.clone())],
+                    "discord" => vec![Recipient::Discord(self.config.discord.clone())],
+                    "webhook" => vec![Recipient::Webhook(self.config.webhook.url.clone())],
+                    "" => continue,
+                    _ => {
+                        return Err(invalid(format!(
+                            "unsupported backup notification channel `{channel}`; use Laravel listeners for custom notifications"
+                        )));
+                    }
                 };
-                if recipients.is_empty() {
-                    return Err(invalid("mail recipients must not be empty"));
-                }
-                let recipients: Vec<_> = recipients.into_iter().map(Recipient).collect();
                 laravel::notification::to(&recipients)
                     .send(notification.clone())
                     .await?;
@@ -315,10 +270,15 @@ impl EventHandler {
 }
 #[async_trait::async_trait]
 impl Lifecycle for EventHandler {
-    fn with_config(&self, config: &crate::Config) -> Option<Arc<dyn Lifecycle>> {
+    fn with_config(&self, config: &crate::Config) -> Result<Option<Arc<dyn Lifecycle>>> {
         let mut handler = self.clone();
         handler.config = config.notifications.clone();
-        Some(Arc::new(handler))
+        handler.timezone = config
+            .backup
+            .timezone
+            .parse()
+            .map_err(|_| invalid("invalid timezone"))?;
+        Ok(Some(Arc::new(handler)))
     }
     fn dumping_database(
         &self,
@@ -341,6 +301,7 @@ impl Lifecycle for EventHandler {
             name: name.into(),
             payload,
         };
+        crate::events::dispatch(name, event.payload.clone()).await?;
         laravel::event::dispatch(event.clone()).await?;
         self.hooks
             .event_without_notifications(name, event.payload)
