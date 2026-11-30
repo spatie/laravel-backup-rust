@@ -389,12 +389,13 @@ impl BackupJob<'_> {
             .as_deref()
             .map(absolute)
             .transpose()?;
+        let temporary_path = absolute(temporary.path())?;
         let mut names = HashSet::new();
         for file in &manifest.files {
             check_timeout()?;
             let file = absolute(file)?;
             let logical = file
-                .strip_prefix(temporary.path())
+                .strip_prefix(&temporary_path)
                 .ok()
                 .or_else(|| {
                     relative

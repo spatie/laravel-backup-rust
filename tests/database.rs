@@ -92,6 +92,14 @@ fn connection_urls_read_replicas_custom_drivers_and_dump_options_use_the_externa
 #[tokio::test]
 async fn database_dump_is_filtered_compressed_archived_and_restorable() {
     let root = tempfile::tempdir().unwrap();
+    let temporary = root.path().join("temp");
+    fs::create_dir(&temporary).unwrap();
+    #[cfg(unix)]
+    let temporary = {
+        let alias = root.path().join("temp-alias");
+        std::os::unix::fs::symlink(&temporary, &alias).unwrap();
+        alias
+    };
     let base = root.path().to_owned();
     let app = laravel::Application::configure()
         .replace_env(laravel::config::Env::default())
@@ -113,7 +121,7 @@ async fn database_dump_is_filtered_compressed_archived_and_restorable() {
         let mut config = Config::default();
         config.backup.source.databases = vec!["sqlite".into()];
         config.backup.source.files.include.clear();
-        config.backup.temporary_directory = root.path().join("temp");
+        config.backup.temporary_directory = temporary.clone();
         config.backup.database_dump_compressor = compressor.map(str::to_owned);
         config.backup.database_dump_filename_base = DumpFilenameBase::Connection;
         config.backup.database_dump_file_timestamp_format = Some("%Y-%m-%d".into());
