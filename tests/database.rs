@@ -1,5 +1,3 @@
-#![recursion_limit = "256"]
-
 use laravel::config::{database::ConnectionConfig, filesystems::LocalDisk};
 use spatie_backup::{
     BackupJob, Config, RunOptions, Storage, config::DumpFilenameBase, database::DbDumperFactory,

@@ -14,7 +14,7 @@ cargo audit
 
 ## What exercises the real framework
 
-- `tests/commands.rs` registers `BackupServiceProvider` in a real application, writes SQLite rows using `laravel::db`, executes all four real console commands, restores files/SQL, executes `schedule:run`, and checks malformed options, missing destinations, retries and real cache-lock release.
+- `tests/commands.rs` registers `BackupServiceProvider` in a real application, writes SQLite rows using `laravel::db`, executes all four real console commands, restores files/SQL, executes `schedule:run`, and checks malformed options, missing destinations, retries and real cache-lock release. The standalone binary also runs with a 1 MiB main stack on Unix, matching Windows' default.
 - `tests/database.rs` imports actual connection settings and uses native `sqlite3`, gzip and bzip2. It decrypts/extracts the archive, restores it into a fresh database and compares asymmetric row values. A table excluded from the dump stays absent, while a user table beginning with `sqlitex` survives.
 - `tests/backup.rs` uses real Laravel local disks for all 20 encryption/compression combinations, output exclusion, mutable hooks, unsafe paths, missing sources, cancellation, corruption and destination failures.
 - `tests/cleanup_monitor.rs` checks retention boundaries and real local-disk cleanup/inventory/monitoring.

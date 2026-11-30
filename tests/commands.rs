@@ -1,5 +1,3 @@
-#![recursion_limit = "256"]
-
 use clap::Parser;
 use laravel::{
     config::{database::ConnectionConfig, filesystems::LocalDisk},
@@ -222,7 +220,7 @@ async fn framework_cache_locks_contend_release_after_failure_and_allow_retry() {
 }
 
 #[test]
-fn standalone_binary_runs_the_real_console_with_an_alternate_config() {
+fn standalone_binary_runs_the_real_console_with_an_alternate_config_on_a_small_stack() {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("source.txt"), "data").unwrap();
     let mut config = Config::default();
@@ -233,7 +231,16 @@ fn standalone_binary_runs_the_real_console_with_an_alternate_config() {
     config.backup.password = Some("secret".into());
     let path = root.path().join("backup.json");
     fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_spatie-backup"))
+    let binary = env!("CARGO_BIN_EXE_spatie-backup");
+    // Exercise Windows' default main-stack limit on Unix too.
+    let mut command = if cfg!(unix) {
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "ulimit -s 1024 && exec \"$@\"", "backup", binary]);
+        command
+    } else {
+        std::process::Command::new(binary)
+    };
+    let output = command
         .current_dir(root.path())
         .args([
             "backup:run",

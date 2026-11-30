@@ -228,270 +228,276 @@ pub struct BackupJob<'a> {
     pub dumpers: &'a crate::database::DbDumperFactory,
 }
 impl BackupJob<'_> {
-    pub async fn run(&mut self, now: DateTime<Utc>) -> Result<BackupReport> {
-        self.config.validate()?;
-        if self.options.only_db && self.options.only_files {
-            return Err(invalid("cannot use only-db and only-files together"));
-        }
-        let started = Instant::now();
-        let timeout = self.options.timeout.map(Duration::from_secs);
-        let check_timeout = || -> Result<()> {
-            if self
-                .options
-                .cancelled
-                .as_ref()
-                .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
-            {
-                Err(Error::Cancelled)
-            } else if timeout.is_some_and(|duration| started.elapsed() >= duration) {
-                Err(Error::Backup("backup timeout exceeded".into()))
-            } else {
-                Ok(())
+    pub fn run(
+        &mut self,
+        now: DateTime<Utc>,
+    ) -> futures_util::future::BoxFuture<'_, Result<BackupReport>> {
+        // Keep archive state out of callers' futures on Windows' 1 MiB main stack.
+        Box::pin(async move {
+            self.config.validate()?;
+            if self.options.only_db && self.options.only_files {
+                return Err(invalid("cannot use only-db and only-files together"));
             }
-        };
-        check_timeout()?;
-        let disks: Vec<_> = self
-            .config
-            .backup
-            .destination
-            .disks
-            .iter()
-            .filter(|disk| {
-                self.options
-                    .only_to_disk
+            let started = Instant::now();
+            let timeout = self.options.timeout.map(Duration::from_secs);
+            let check_timeout = || -> Result<()> {
+                if self
+                    .options
+                    .cancelled
                     .as_ref()
-                    .is_none_or(|selected| selected == *disk)
-            })
-            .cloned()
-            .collect();
-        if disks.is_empty() {
-            return Err(invalid("no backup destinations selected"));
-        }
-        fs::create_dir_all(&self.config.backup.temporary_directory)?;
-        let temporary = tempfile::Builder::new()
-            .prefix("backup-")
-            .tempdir_in(&self.config.backup.temporary_directory)?;
-        let timezone: chrono_tz::Tz = self
-            .config
-            .backup
-            .timezone
-            .parse()
-            .map_err(|_| invalid("invalid timezone"))?;
-        let mut filename = self.options.filename.clone().unwrap_or_else(|| {
-            now.with_timezone(&timezone)
-                .format("%Y-%m-%d-%H-%M-%S.zip")
-                .to_string()
-        });
-        if let Some(suffix) = &self.options.filename_suffix {
-            let path = Path::new(&filename);
-            filename = format!(
-                "{}-{suffix}.{}",
-                path.file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default(),
-                path.extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-            );
-        }
-        filename = format!(
-            "{}{filename}",
-            self.config.backup.destination.filename_prefix
-        );
-        logical_path(&filename)?;
-        if filename.contains('/') || !filename.ends_with(".zip") {
-            return Err(invalid("archive filename must be a .zip basename"));
-        }
-        let backup_name = self
-            .options
-            .destination_path
-            .as_deref()
-            .unwrap_or(&self.config.backup.name);
-        logical_path(backup_name)?;
-        let mut manifest = Manifest::default();
-        if !self.options.only_files {
-            manifest.add_files(
-                self.dumpers
-                    .dump(
-                        &self.config.backup,
-                        &self.options.db_name,
-                        temporary.path(),
-                        now,
-                        timeout,
-                        self.lifecycle,
-                    )
-                    .await?,
-            );
-        }
-        if !self.options.only_db {
-            let mut selection = FileSelection {
-                config: self.config.backup.source.files.clone(),
+                    .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+                {
+                    Err(Error::Cancelled)
+                } else if timeout.is_some_and(|duration| started.elapsed() >= duration) {
+                    Err(Error::Backup("backup timeout exceeded".into()))
+                } else {
+                    Ok(())
+                }
             };
-            selection.exclude_files_from(self.options.exclude.clone());
-            let mut excluded = vec![absolute(&self.config.backup.temporary_directory)?];
-            excluded.extend(
-                self.storage
-                    .local_roots()
-                    .iter()
-                    .map(|root| root.join(backup_name)),
-            );
-            manifest.add_files(selection.selected_files(&excluded)?);
-        }
-        self.lifecycle.manifest_was_created(&mut manifest)?;
-        self.lifecycle
-            .event("BackupManifestWasCreated", json!({"files": manifest.files}))
-            .await?;
-        if manifest.files.is_empty() {
-            return Err(invalid("there are no files to be backed up"));
-        }
-        check_timeout()?;
-        let path = temporary.path().join(&filename);
-        let mut zip = ZipWriter::new(File::create(&path)?);
-        let cfg = &self.config.backup.destination;
-        let method = match cfg.compression_method {
-            Compression::Store => CompressionMethod::Stored,
-            Compression::Deflate => CompressionMethod::Deflated,
-            Compression::Bzip2 => CompressionMethod::Bzip2,
-            Compression::Xz => CompressionMethod::Xz,
-        };
-        let level = match cfg.compression_method {
-            Compression::Store => None,
-            Compression::Bzip2 | Compression::Xz if cfg.compression_level == 0 => Some(9),
-            _ => Some(cfg.compression_level),
-        };
-        let mut options = SimpleFileOptions::default()
-            .compression_method(method)
-            .compression_level(level)
-            .large_file(true);
-        if let Some(password) = self
-            .config
-            .backup
-            .password
-            .as_ref()
-            .filter(|p| !p.is_empty())
-        {
-            let mode = match self.config.backup.encryption {
-                Encryption::None => None,
-                Encryption::Aes128 => Some(AesMode::Aes128),
-                Encryption::Aes192 => Some(AesMode::Aes192),
-                Encryption::Default | Encryption::Aes256 => Some(AesMode::Aes256),
-            };
-            if let Some(mode) = mode {
-                options = options.with_aes_encryption(mode, password);
-            }
-        }
-        let relative = self
-            .config
-            .backup
-            .source
-            .files
-            .relative_path
-            .as_deref()
-            .map(absolute)
-            .transpose()?;
-        let temporary_path = absolute(temporary.path())?;
-        let mut names = HashSet::new();
-        for file in &manifest.files {
             check_timeout()?;
-            let file = absolute(file)?;
-            let logical = file
-                .strip_prefix(&temporary_path)
-                .ok()
-                .or_else(|| {
-                    relative
+            let disks: Vec<_> = self
+                .config
+                .backup
+                .destination
+                .disks
+                .iter()
+                .filter(|disk| {
+                    self.options
+                        .only_to_disk
                         .as_ref()
-                        .and_then(|relative| file.strip_prefix(relative).ok())
+                        .is_none_or(|selected| selected == *disk)
                 })
-                .unwrap_or(&file);
-            let name = logical
-                .components()
-                .filter_map(|part| match part {
-                    std::path::Component::Normal(value) => Some(
-                        value
-                            .to_str()
-                            .ok_or_else(|| invalid("archive paths must be UTF-8")),
-                    ),
-                    _ => None,
-                })
-                .collect::<Result<Vec<_>>>()?
-                .join("/");
-            if name.is_empty() {
-                continue;
+                .cloned()
+                .collect();
+            if disks.is_empty() {
+                return Err(invalid("no backup destinations selected"));
             }
-            logical_path(&name)?;
-            if !names.insert(name.clone()) {
-                return Err(invalid(format!("duplicate archive path `{name}`")));
+            fs::create_dir_all(&self.config.backup.temporary_directory)?;
+            let temporary = tempfile::Builder::new()
+                .prefix("backup-")
+                .tempdir_in(&self.config.backup.temporary_directory)?;
+            let timezone: chrono_tz::Tz = self
+                .config
+                .backup
+                .timezone
+                .parse()
+                .map_err(|_| invalid("invalid timezone"))?;
+            let mut filename = self.options.filename.clone().unwrap_or_else(|| {
+                now.with_timezone(&timezone)
+                    .format("%Y-%m-%d-%H-%M-%S.zip")
+                    .to_string()
+            });
+            if let Some(suffix) = &self.options.filename_suffix {
+                let path = Path::new(&filename);
+                filename = format!(
+                    "{}-{suffix}.{}",
+                    path.file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default(),
+                    path.extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default()
+                );
             }
-            let metadata = fs::metadata(&file)?;
-            let modified: DateTime<Utc> = metadata.modified()?.into();
-            let file_options = options.last_modified_time(
-                zip::DateTime::try_from(modified.naive_utc()).unwrap_or_default(),
+            filename = format!(
+                "{}{filename}",
+                self.config.backup.destination.filename_prefix
             );
-            #[cfg(unix)]
-            let file_options = {
-                use std::os::unix::fs::PermissionsExt;
-                file_options.unix_permissions(metadata.permissions().mode())
+            logical_path(&filename)?;
+            if filename.contains('/') || !filename.ends_with(".zip") {
+                return Err(invalid("archive filename must be a .zip basename"));
+            }
+            let backup_name = self
+                .options
+                .destination_path
+                .as_deref()
+                .unwrap_or(&self.config.backup.name);
+            logical_path(backup_name)?;
+            let mut manifest = Manifest::default();
+            if !self.options.only_files {
+                manifest.add_files(
+                    self.dumpers
+                        .dump(
+                            &self.config.backup,
+                            &self.options.db_name,
+                            temporary.path(),
+                            now,
+                            timeout,
+                            self.lifecycle,
+                        )
+                        .await?,
+                );
+            }
+            if !self.options.only_db {
+                let mut selection = FileSelection {
+                    config: self.config.backup.source.files.clone(),
+                };
+                selection.exclude_files_from(self.options.exclude.clone());
+                let mut excluded = vec![absolute(&self.config.backup.temporary_directory)?];
+                excluded.extend(
+                    self.storage
+                        .local_roots()
+                        .iter()
+                        .map(|root| root.join(backup_name)),
+                );
+                manifest.add_files(selection.selected_files(&excluded)?);
+            }
+            self.lifecycle.manifest_was_created(&mut manifest)?;
+            self.lifecycle
+                .event("BackupManifestWasCreated", json!({"files": manifest.files}))
+                .await?;
+            if manifest.files.is_empty() {
+                return Err(invalid("there are no files to be backed up"));
+            }
+            check_timeout()?;
+            let path = temporary.path().join(&filename);
+            let mut zip = ZipWriter::new(File::create(&path)?);
+            let cfg = &self.config.backup.destination;
+            let method = match cfg.compression_method {
+                Compression::Store => CompressionMethod::Stored,
+                Compression::Deflate => CompressionMethod::Deflated,
+                Compression::Bzip2 => CompressionMethod::Bzip2,
+                Compression::Xz => CompressionMethod::Xz,
             };
-            if metadata.is_dir() {
-                zip.add_directory(format!("{name}/"), file_options)?;
-            } else {
-                zip.start_file(&name, file_options)?;
-                let mut source = File::open(file)?;
-                let mut buffer = [0; 64 * 1024];
-                loop {
-                    check_timeout()?;
-                    let read = source.read(&mut buffer)?;
-                    if read == 0 {
-                        break;
-                    }
-                    std::io::Write::write_all(&mut zip, &buffer[..read])?;
+            let level = match cfg.compression_method {
+                Compression::Store => None,
+                Compression::Bzip2 | Compression::Xz if cfg.compression_level == 0 => Some(9),
+                _ => Some(cfg.compression_level),
+            };
+            let mut options = SimpleFileOptions::default()
+                .compression_method(method)
+                .compression_level(level)
+                .large_file(true);
+            if let Some(password) = self
+                .config
+                .backup
+                .password
+                .as_ref()
+                .filter(|p| !p.is_empty())
+            {
+                let mode = match self.config.backup.encryption {
+                    Encryption::None => None,
+                    Encryption::Aes128 => Some(AesMode::Aes128),
+                    Encryption::Aes192 => Some(AesMode::Aes192),
+                    Encryption::Default | Encryption::Aes256 => Some(AesMode::Aes256),
+                };
+                if let Some(mode) = mode {
+                    options = options.with_aes_encryption(mode, password);
                 }
             }
-        }
-        zip.finish()?.sync_all()?;
-        self.lifecycle.zip_was_created(&path)?;
-        self.lifecycle
-            .event("BackupZipWasCreated", json!({"path": path}))
-            .await?;
-        if self.config.backup.verify_backup {
-            verify_archive(&path, names.len(), self.config.backup.password.as_deref())?;
-        }
-        let mut report = BackupReport {
-            filename,
-            file_count: names.len(),
-            size: fs::metadata(&path)?.len(),
-            successful_disks: Vec::new(),
-            failures: Vec::new(),
-        };
-        for disk in disks {
-            check_timeout()?;
-            let destination = BackupDestination::create(&disk, backup_name)?;
-            match destination.write(self.storage, &path).await {
-                Ok(()) => {
-                    check_timeout()?;
-                    self.lifecycle.event(
+            let relative = self
+                .config
+                .backup
+                .source
+                .files
+                .relative_path
+                .as_deref()
+                .map(absolute)
+                .transpose()?;
+            let temporary_path = absolute(temporary.path())?;
+            let mut names = HashSet::new();
+            for file in &manifest.files {
+                check_timeout()?;
+                let file = absolute(file)?;
+                let logical = file
+                    .strip_prefix(&temporary_path)
+                    .ok()
+                    .or_else(|| {
+                        relative
+                            .as_ref()
+                            .and_then(|relative| file.strip_prefix(relative).ok())
+                    })
+                    .unwrap_or(&file);
+                let name = logical
+                    .components()
+                    .filter_map(|part| match part {
+                        std::path::Component::Normal(value) => Some(
+                            value
+                                .to_str()
+                                .ok_or_else(|| invalid("archive paths must be UTF-8")),
+                        ),
+                        _ => None,
+                    })
+                    .collect::<Result<Vec<_>>>()?
+                    .join("/");
+                if name.is_empty() {
+                    continue;
+                }
+                logical_path(&name)?;
+                if !names.insert(name.clone()) {
+                    return Err(invalid(format!("duplicate archive path `{name}`")));
+                }
+                let metadata = fs::metadata(&file)?;
+                let modified: DateTime<Utc> = metadata.modified()?.into();
+                let file_options = options.last_modified_time(
+                    zip::DateTime::try_from(modified.naive_utc()).unwrap_or_default(),
+                );
+                #[cfg(unix)]
+                let file_options = {
+                    use std::os::unix::fs::PermissionsExt;
+                    file_options.unix_permissions(metadata.permissions().mode())
+                };
+                if metadata.is_dir() {
+                    zip.add_directory(format!("{name}/"), file_options)?;
+                } else {
+                    zip.start_file(&name, file_options)?;
+                    let mut source = File::open(file)?;
+                    let mut buffer = [0; 64 * 1024];
+                    loop {
+                        check_timeout()?;
+                        let read = source.read(&mut buffer)?;
+                        if read == 0 {
+                            break;
+                        }
+                        std::io::Write::write_all(&mut zip, &buffer[..read])?;
+                    }
+                }
+            }
+            zip.finish()?.sync_all()?;
+            self.lifecycle.zip_was_created(&path)?;
+            self.lifecycle
+                .event("BackupZipWasCreated", json!({"path": path}))
+                .await?;
+            if self.config.backup.verify_backup {
+                verify_archive(&path, names.len(), self.config.backup.password.as_deref())?;
+            }
+            let mut report = BackupReport {
+                filename,
+                file_count: names.len(),
+                size: fs::metadata(&path)?.len(),
+                successful_disks: Vec::new(),
+                failures: Vec::new(),
+            };
+            for disk in disks {
+                check_timeout()?;
+                let destination = BackupDestination::create(&disk, backup_name)?;
+                match destination.write(self.storage, &path).await {
+                    Ok(()) => {
+                        check_timeout()?;
+                        self.lifecycle.event(
                         "BackupWasSuccessful",
                         json!({"disk_name": disk, "backup_name": backup_name, "backup_summary": destination.summary(self.storage, timezone).await}),
                     ).await?;
-                    report.successful_disks.push(disk);
-                }
-                Err(error) => {
-                    if !cfg.continue_on_failure {
-                        return Err(Error::Destination {
-                            disk_name: disk,
-                            backup_name: backup_name.into(),
-                            source: Box::new(error),
-                        });
+                        report.successful_disks.push(disk);
                     }
-                    self.lifecycle.event("BackupHasFailed", json!({"disk_name": disk, "backup_name": backup_name, "error": error.to_string(), "backup_summary": destination.summary(self.storage, timezone).await})).await?;
-                    report.failures.push((disk, error.to_string()));
+                    Err(error) => {
+                        if !cfg.continue_on_failure {
+                            return Err(Error::Destination {
+                                disk_name: disk,
+                                backup_name: backup_name.into(),
+                                source: Box::new(error),
+                            });
+                        }
+                        self.lifecycle.event("BackupHasFailed", json!({"disk_name": disk, "backup_name": backup_name, "error": error.to_string(), "backup_summary": destination.summary(self.storage, timezone).await})).await?;
+                        report.failures.push((disk, error.to_string()));
+                    }
                 }
             }
-        }
-        if report.successful_disks.is_empty() {
-            return Err(Error::Backup("backup failed on all destinations".into()));
-        }
-        Ok(report)
+            if report.successful_disks.is_empty() {
+                return Err(Error::Backup("backup failed on all destinations".into()));
+            }
+            Ok(report)
+        })
     }
 }
 pub fn verify_archive(path: &Path, expected: usize, password: Option<&str>) -> Result<()> {
