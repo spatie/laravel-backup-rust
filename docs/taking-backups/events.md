@@ -3,7 +3,7 @@ title: Events
 weight: 2
 ---
 
-These events are dispatched through Laravel's typed event bus as `spatie_backup::notifications::Event`. Listen with `with_events` and `laravel::event::Event<spatie_backup::notifications::Event>`. Each value has a string name and JSON payload. Use the mutable `Lifecycle` hooks when you need to change a manifest, archive or database dumper.
+Each lifecycle event is a separate type in `spatie_backup::events`. Listen with `with_events` and `laravel::event::Event<spatie_backup::events::BackupWasSuccessful>`, for example. Fields are typed Rust values. The `notifications::Event` envelope is also dispatched for consumers that handle all event kinds. Use mutable `Lifecycle` hooks when you need to change a manifest, archive or database dumper.
 
 ## BackupWasSuccessful
 

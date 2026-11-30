@@ -1,0 +1,175 @@
+use laravel::{
+    config::Env,
+    testing::{MakesConsoleRequests, RunsJobs},
+};
+use spatie_backup::{Config, commands::BackupManager, service_provider};
+use std::{fs, io::Read};
+use tokio::sync::Mutex;
+
+fn application() -> laravel::Application {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("source.txt"), "application-root data").unwrap();
+    let path = root.path().to_str().unwrap().to_owned();
+    laravel::Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_BASE_PATH", path.as_str()),
+            ("APP_NAME", "Invoices"),
+            ("APP_ENV", "staging"),
+            ("BACKUP_ARCHIVE_PASSWORD", "archive-secret"),
+        ]))
+        .with_providers(|providers| {
+            providers.add(service_provider());
+        })
+        .with_services(move |services| {
+            services.instance(root);
+        })
+        .create()
+}
+
+#[laravel::test(app = application)]
+async fn provider_reads_environment_and_relative_paths_use_the_application_root(
+    app: laravel::Application,
+) {
+    let config = laravel::config();
+    let backup = config.section::<Config>();
+    assert_eq!(backup.backup.name, "Invoices");
+    assert_eq!(backup.monitor_backups[0].name, "Invoices");
+    assert_eq!(
+        backup.backup.source.databases.as_slice(),
+        std::slice::from_ref(&config.database.default)
+    );
+    assert_eq!(backup.notifications.application_name, "Invoices (staging)");
+    assert_eq!(backup.backup.password.as_deref(), Some("archive-secret"));
+    let disk = laravel::storage::fake("local").unwrap();
+    let mut alternate = backup.clone();
+    alternate.backup.source.files.include = vec!["source.txt".into()];
+    alternate.backup.source.files.relative_path = Some(".".into());
+    let path = config.app.base_path.join("alternate.json");
+    fs::write(&path, serde_json::to_vec(&alternate).unwrap()).unwrap();
+    app.command_args([
+        std::ffi::OsString::from("backup:run"),
+        "--only-files".into(),
+        "--config".into(),
+        path.into_os_string(),
+        "--filename".into(),
+        "root.zip".into(),
+        "--disable-notifications".into(),
+    ])
+    .await
+    .assert_successful();
+    disk.assert_exists("Invoices/root.zip").await;
+    let bytes = laravel::storage::disk("local")
+        .unwrap()
+        .get("Invoices/root.zip")
+        .await
+        .unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut restored = String::new();
+    zip.by_name_decrypt("source.txt", b"archive-secret")
+        .unwrap()
+        .read_to_string(&mut restored)
+        .unwrap();
+    assert_eq!(restored, "application-root data");
+    assert_eq!(
+        fs::read_dir(config.app.base_path.join("storage/app/backup-temp"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+fn customized_application() -> laravel::Application {
+    laravel::Application::configure()
+        .replace_env(Env::default())
+        .with_providers(|providers| {
+            providers.add(service_provider());
+        })
+        .with_config(|config, _| {
+            let backup = config.section_mut::<Config>();
+            backup.backup.name = "custom".into();
+        })
+        .with_services(|services| {
+            services.bind(async |_| {
+                let mut manager = BackupManager::from_framework()?;
+                manager.cleanup_strategy = Some(Box::new(KeepEverything));
+                Ok(Mutex::new(manager))
+            });
+        })
+        .create()
+}
+
+struct KeepEverything;
+impl spatie_backup::cleanup::CleanupStrategy for KeepEverything {
+    fn deletions(
+        &self,
+        _: &spatie_backup::BackupCollection,
+        _: chrono::DateTime<chrono::Utc>,
+        _: chrono_tz::Tz,
+    ) -> spatie_backup::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+}
+
+#[derive(laravel::queue::Queueable)]
+struct CustomCleanup;
+
+#[laravel::queue::job(queue = "application-backups", tries = 3)]
+impl CustomCleanup {
+    async fn handle(
+        self,
+        manager: laravel::container::Inject<Mutex<BackupManager>>,
+    ) -> laravel::Result<()> {
+        manager
+            .lock()
+            .await
+            .execute(
+                &spatie_backup::commands::BackupCommand::Clean {
+                    common: spatie_backup::commands::CommonOptions {
+                        disable_notifications: true,
+                        ..Default::default()
+                    },
+                },
+                chrono::Utc::now(),
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+// PHP's cleanup.strategy override must reach the real console command, not just a resolved test value.
+#[laravel::test(app = customized_application)]
+async fn application_bindings_override_the_transient_manager_and_cleanup_strategy(
+    app: laravel::Application,
+) {
+    let disk = laravel::storage::fake("local").unwrap();
+    laravel::storage::disk("local")
+        .unwrap()
+        .put("custom/2000-01-01-00-00-00.zip", "old")
+        .await
+        .unwrap();
+    laravel::storage::disk("local")
+        .unwrap()
+        .put("custom/2026-01-01-00-00-00.zip", "newer")
+        .await
+        .unwrap();
+    app.command("backup:clean --disable-notifications")
+        .await
+        .assert_successful();
+    let queue = laravel::queue::fake();
+    CustomCleanup
+        .dispatch()
+        .on_connection("sync")
+        .on_queue("priority-backups")
+        .await
+        .unwrap();
+    queue.assert_pushed_where::<CustomCleanup>(|job| {
+        job.queue() == "priority-backups" && job.connection() == "sync"
+    });
+    drop(queue);
+    app.job(CustomCleanup).await.assert_succeeded();
+    disk.assert_exists("custom/2000-01-01-00-00-00.zip").await;
+    let first = app.resolve::<Mutex<BackupManager>>().await;
+    first.lock().await.config.backup.name = "mutated".into();
+    let second = app.resolve::<Mutex<BackupManager>>().await;
+    assert_eq!(second.lock().await.config.backup.name, "custom");
+}

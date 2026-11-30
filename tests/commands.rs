@@ -5,8 +5,9 @@ use laravel::{
     time::ToSpan,
 };
 use spatie_backup::{
-    BackupServiceProvider, Config, Lifecycle, Result,
+    Config, Lifecycle, Result,
     commands::{BackupManager, Cli},
+    service_provider,
 };
 use std::{
     fs,
@@ -22,7 +23,7 @@ fn application(root: &std::path::Path) -> laravel::Application {
     laravel::Application::configure()
         .replace_env(laravel::config::Env::default())
         .with_providers(|providers| {
-            providers.add(BackupServiceProvider);
+            providers.add(service_provider());
         })
         .with_config(move |config, _| {
             config.app.base_path = root.clone();
@@ -90,6 +91,12 @@ async fn real_commands_dump_the_framework_database_and_restore_files_then_monito
         events.assert_dispatched_where::<spatie_backup::notifications::Event>(|event| {
             event.name == "BackupWasSuccessful" && event.payload["disk_name"] == "local"
         });
+        events.assert_dispatched_where::<spatie_backup::events::BackupWasSuccessful>(|event| {
+            event.disk_name == "local" && event.backup_name == "laravel-backup"
+        });
+        events.assert_dispatched::<spatie_backup::events::DumpingDatabase>();
+        events.assert_dispatched::<spatie_backup::events::BackupManifestWasCreated>();
+        events.assert_dispatched::<spatie_backup::events::BackupZipWasCreated>();
         mail.assert_sent_times::<laravel::mail::Message>(1);
     })
     .await;
@@ -231,7 +238,7 @@ fn standalone_binary_runs_the_real_console_with_an_alternate_config_on_a_small_s
     config.backup.password = Some("secret".into());
     let path = root.path().join("backup.json");
     fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
-    let binary = env!("CARGO_BIN_EXE_spatie-backup");
+    let binary = env!("CARGO_BIN_EXE_spatie-laravel-backup");
     // Exercise Windows' default main-stack limit on Unix too.
     let mut command = if cfg!(unix) {
         let mut command = std::process::Command::new("sh");

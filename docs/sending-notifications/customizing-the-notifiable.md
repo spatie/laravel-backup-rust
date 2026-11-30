@@ -3,9 +3,9 @@ title: Customizing the notifiable
 weight: 3
 ---
 
-The old package-specific `Notifiable` interface has been removed. Built-in mail recipients come from `notifications.routes.mail.to`, as one address or an array of addresses. Sender and transport settings belong to Laravel's mail configuration.
+Built-in recipients come from the typed `notifications.mail.to` list. JSON also accepts a single address. `notifications.mail.from` can override Laravel's default sender; the transport remains application-owned.
 
-For application-specific recipients or channels, listen to `spatie_backup::notifications::Event` in Laravel and send an application notification to a recipient implementing the real framework contracts. For mail, that contract is `ReceivesMail`:
+For application-specific recipients or channels, listen to a type such as `spatie_backup::events::BackupHasFailed` in Laravel and send an application notification to a recipient implementing the framework contracts. For mail, that contract is `ReceivesMail`:
 
 ```rust
 struct BackupOperator(String);
@@ -19,4 +19,4 @@ impl laravel::notification::ReceivesMail for BackupOperator {
 # assert_eq!(BackupOperator("operator@example.com".into()).mail_address().unwrap().email(), "operator@example.com");
 ```
 
-There is no `handler.notifiable` override. Keep routing and channel-specific application policy in real Laravel listeners and notifications. Remove the built-in event's mail entry when the listener replaces that delivery, so recipients do not receive two notifications.
+Keep recipient policy in Laravel listeners and notifications rather than a second notifiable interface. Remove the built-in event's mail entry when the listener replaces that delivery, so recipients do not receive two notifications. Install custom `NotificationFactory` values through the manager's native container binding when only the package message content needs changing.

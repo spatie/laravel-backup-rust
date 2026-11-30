@@ -3,7 +3,7 @@ title: Events
 weight: 3
 ---
 
-These events are fired by the monitor.
+These types in `spatie_backup::events` are dispatched through Laravel by the monitor, including when notifications are disabled.
 
 ## HealthyBackupWasFound
 
