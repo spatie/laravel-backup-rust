@@ -78,11 +78,9 @@ pub struct BackupManager {
     pub lifecycle: std::sync::Arc<dyn Lifecycle>,
     pub checks: HealthChecks,
     pub cleanup_strategy: Option<Box<dyn CleanupStrategy>>,
-    pub locks: Option<std::sync::Arc<dyn spatie_laravel_contracts::locking::AtomicLocks>>,
-    pub reporters:
-        std::collections::BTreeMap<String, Box<dyn spatie_laravel_contracts::Reporter + Send>>,
 }
 struct QuietNotifications<'a>(&'a dyn Lifecycle);
+#[async_trait::async_trait]
 impl Lifecycle for QuietNotifications<'_> {
     fn dumping_database(
         &self,
@@ -97,11 +95,22 @@ impl Lifecycle for QuietNotifications<'_> {
     fn zip_was_created(&self, path: &std::path::Path) -> Result<()> {
         self.0.zip_was_created(path)
     }
-    fn event(&self, name: &str, payload: serde_json::Value) -> Result<()> {
-        self.0.event_without_notifications(name, payload)
+    async fn event(&self, name: &str, payload: serde_json::Value) -> Result<()> {
+        self.0.event_without_notifications(name, payload).await
     }
 }
 impl BackupManager {
+    /// Resolve named storage disks and database sources from the active Laravel application.
+    pub fn from_framework() -> Result<Self> {
+        let config = laravel::config().section::<Config>().clone();
+        let mut manager = Self::new(config.clone(), Storage::from_framework());
+        manager.dumpers = DbDumperFactory::from_framework()?;
+        manager.lifecycle = std::sync::Arc::new(crate::notifications::EventHandler::new(
+            config.notifications,
+        ));
+        Ok(manager)
+    }
+
     pub fn new(config: Config, storage: Storage) -> Self {
         Self {
             config,
@@ -110,11 +119,30 @@ impl BackupManager {
             lifecycle: std::sync::Arc::new(()),
             checks: monitor::default_checks(),
             cleanup_strategy: None,
-            locks: None,
-            reporters: Default::default(),
         }
     }
-    pub fn execute(&mut self, command: &BackupCommand, now: DateTime<Utc>) -> Result<(u8, String)> {
+    pub async fn execute(
+        &mut self,
+        command: &BackupCommand,
+        now: DateTime<Utc>,
+    ) -> Result<(u8, String)> {
+        if let Some(code) = command.common().isolated {
+            use laravel::time::ToSpan;
+            let lock = laravel::cache::lock("spatie-backup", 24.hours())?;
+            return lock
+                .get(|| async { Ok(self.execute_unlocked(command, now).await) })
+                .await?
+                .unwrap_or_else(|| {
+                    Ok((code, "Another backup command is already running.\n".into()))
+                });
+        }
+        self.execute_unlocked(command, now).await
+    }
+    async fn execute_unlocked(
+        &mut self,
+        command: &BackupCommand,
+        now: DateTime<Utc>,
+    ) -> Result<(u8, String)> {
         let common = command.common();
         let config = if let Some(path) = &common.config {
             serde_json::from_reader(std::fs::File::open(path)?)?
@@ -122,19 +150,6 @@ impl BackupManager {
             self.config.clone()
         };
         config.validate()?;
-        let local_locks = spatie_laravel_standin::locking::FileLocks {
-            directory: config.backup.temporary_directory.clone(),
-        };
-        let locks: &dyn spatie_laravel_contracts::locking::AtomicLocks =
-            self.locks.as_deref().unwrap_or(&local_locks);
-        let _lock = if let Some(code) = common.isolated {
-            match locks.acquire("backup")? {
-                Some(guard) => Some(guard),
-                None => return Ok((code, "Another backup command is already running.\n".into())),
-            }
-        } else {
-            None
-        };
         let fallback = DefaultStrategy(config.cleanup.default_strategy.clone());
         let strategy = self.cleanup_strategy.as_deref().unwrap_or(&fallback);
         let configured_lifecycle = self.lifecycle.with_config(&config);
@@ -156,22 +171,12 @@ impl BackupManager {
         if tries == 0 {
             return Err(invalid("tries must be at least one"));
         }
-        let mut reporter = config
-            .log_channel
-            .as_ref()
-            .map(|name| {
-                self.reporters
-                    .get_mut(name)
-                    .ok_or_else(|| invalid(format!("log channel `{name}` is not registered")))
-            })
-            .transpose()?;
         for attempt in 0..tries {
-            if let Some(reporter) = reporter.as_mut() {
-                reporter.report(spatie_laravel_contracts::Report {
-                    message: "Starting backup command".into(),
-                    context: json!({"backup_name": config.backup.name, "attempt": attempt + 1}),
-                })?;
-            }
+            tracing::info!(
+                backup_name = config.backup.name,
+                attempt = attempt + 1,
+                "Starting backup command"
+            );
             let result = match command {
                 BackupCommand::Run { options, .. } => BackupJob {
                     config: &config,
@@ -181,16 +186,18 @@ impl BackupManager {
                     dumpers: &self.dumpers,
                 }
                 .run(now)
+                .await
                 .and_then(|report| Ok((0, serde_json::to_string_pretty(&report)?))),
                 BackupCommand::Clean { .. } => {
                     cleanup::clean(&config, &mut self.storage, strategy, lifecycle, now)
+                        .await
                         .and_then(|removed| Ok((0, serde_json::to_string_pretty(&removed)?)))
                 }
                 BackupCommand::Monitor { .. } | BackupCommand::List { .. } => {
                     let statuses = if matches!(command, BackupCommand::Monitor { .. }) {
-                        monitor::monitor(&config, &self.storage, &self.checks, lifecycle, now)
+                        monitor::monitor(&config, &self.storage, &self.checks, lifecycle, now).await
                     } else {
-                        monitor::statuses(&config, &self.storage, &self.checks, now)
+                        monitor::statuses(&config, &self.storage, &self.checks, now).await
                     }?;
                     let code = u8::from(
                         matches!(command, BackupCommand::Monitor { .. })
@@ -199,12 +206,11 @@ impl BackupManager {
                     Ok((code, serde_json::to_string_pretty(&statuses)?))
                 }
             };
-            if let Some(reporter) = reporter.as_mut() {
-                reporter.report(spatie_laravel_contracts::Report {
-                    message: match &result { Ok(_) => "Backup command completed".into(), Err(error) => error.to_string() },
-                    context: json!({"backup_name": config.backup.name, "attempt": attempt + 1, "success": matches!(&result, Ok((0, _)))}),
-                })?;
-            }
+            tracing::info!(
+                backup_name = config.backup.name,
+                success = matches!(&result, Ok((0, _))),
+                "Backup command completed"
+            );
             match result {
                 Ok(output) => return Ok(output),
                 Err(error) if attempt + 1 == tries || matches!(error, crate::Error::Cancelled) => {
@@ -220,7 +226,7 @@ impl BackupManager {
                         && let Err(notification) = lifecycle.event(
                             "BackupHasFailed",
                             json!({"disk_name": disk_name, "backup_name": backup_name,"error": error.to_string()}),
-                        )
+                        ).await
                     {
                         return Err(crate::Error::Notification {
                             operation: Box::new(error),
@@ -229,7 +235,7 @@ impl BackupManager {
                     }
                     return Err(error);
                 }
-                Err(_) => std::thread::sleep(Duration::from_secs(delay)),
+                Err(_) => tokio::time::sleep(Duration::from_secs(delay)).await,
             }
         }
         unreachable!("nonzero retry count checked above")

@@ -1,202 +1,96 @@
 use serde_json::json;
 use spatie_backup::{
     Lifecycle,
-    notifications::{DefaultNotification, EventHandler, NotificationFactory},
+    notifications::{DefaultNotification, Event, EventHandler, NotificationFactory},
 };
-use spatie_laravel_contracts::{Event, notifications::NotificationChannel};
-use spatie_laravel_standin::notifications::{MailChannel, WebhookChannel, WebhookKind};
-use std::{
-    io::{BufRead, BufReader, Read, Write},
-    net::TcpListener,
-    sync::Arc,
-    time::Duration,
-};
+use std::sync::{Arc, Mutex};
+mod common;
 
-#[test]
-fn webhook_channels_send_localized_payloads_and_propagate_http_failure() {
-    for (name, kind) in [
-        ("webhook", WebhookKind::Json),
-        ("slack", WebhookKind::Slack),
-        ("discord", WebhookKind::Discord),
-    ] {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let mut bodies = Vec::new();
-            for status in [
-                "200 OK",
-                "500 Internal Server Error",
-                "302 Found",
-                "307 Temporary Redirect",
-            ] {
-                let (stream, _) = listener.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(10)))
-                    .unwrap();
-                let mut reader = BufReader::new(stream);
-                let mut length = 0;
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some((key, value)) = line.split_once(':')
-                        && key.eq_ignore_ascii_case("content-length")
-                    {
-                        length = value.trim().parse().unwrap();
-                    }
+#[tokio::test]
+async fn real_dispatcher_runs_listeners_and_real_notification_pipeline_delivers_log_mail() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let listener = seen.clone();
+    let app = laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_events(move |events, _| {
+            events.listen(move |event: laravel::event::Event<Event>| {
+                let listener = listener.clone();
+                async move {
+                    listener.lock().unwrap().push(event.name.clone());
                 }
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
-                bodies.push(serde_json::from_slice::<serde_json::Value>(&body).unwrap());
-                write!(
-                    reader.get_mut(),
-                    "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                )
-                .unwrap();
-            }
-            bodies
-        });
-        let mut handler = EventHandler::new(Default::default());
-        handler.config.locale = "nl".into();
-        handler.config.application_name = "My application".into();
+            });
+        })
+        .create();
+    app.scope(async || {
+        let handler = EventHandler::new(Default::default());
         handler
-            .config
-            .notifications
-            .insert("BackupWasSuccessful".into(), vec![name.into()]);
-        handler.notifiable = Some(Arc::new(
-            spatie_backup::notifications::NotificationsConfig {
-                routes: std::collections::BTreeMap::from([(
-                    name.into(),
-                    json!({"url": format!("http://{address}/route-secret"), "username": "backup-bot"}),
-                )]),
-                ..Default::default()
-            },
-        ));
-        handler
-            .channels
-            .insert(name.into(), Arc::new(WebhookChannel::new(kind).unwrap()));
-        let payload = json!({"disk_name": "s3", "backup_name": "application", "backup_summary": {"count": 3, "size": 4096, "newest": {"size_in_bytes": 1024, "date": "2026-11-23T12:00:00Z"}, "oldest": {"date": "2026-11-21T12:00:00Z"}}});
-        handler
-            .event("BackupWasSuccessful", payload.clone())
+            .event("BackupWasSuccessful", json!({"disk_name": "local"}))
+            .await
             .unwrap();
-        for _ in 0..3 {
-            let error = handler
-                .event("BackupWasSuccessful", payload.clone())
-                .unwrap_err();
-            assert!(!error.to_string().contains("route-secret"), "{error}");
-        }
-        let bodies = server.join().unwrap();
-        if name == "webhook" {
-            assert_eq!(bodies[0]["type"], "backup_successful");
-            assert_eq!(bodies[0]["disk_name"], "s3");
-        } else {
-            assert_eq!(bodies[0]["username"], "backup-bot");
-            assert!(bodies[0].to_string().contains("My application"));
-            let fields = if name == "slack" {
-                &bodies[0]["attachments"][0]["fields"]
-            } else {
-                &bodies[0]["embeds"][0]["fields"]
-            };
-            assert_eq!(fields.as_array().unwrap().len(), 8);
-            assert_eq!(fields[3]["value"], "1.00 KB");
-            assert_eq!(fields[4]["value"], "3");
-        }
-    }
+        assert_eq!(*seen.lock().unwrap(), ["BackupWasSuccessful"]);
+        // Framework-provided mail capture additionally verifies rendered routing and contents.
+        let mail = laravel::mail::fake();
+        handler
+            .event(
+                "BackupHasFailed",
+                json!({"disk_name": "local", "error": "disk is full"}),
+            )
+            .await
+            .unwrap();
+        mail.assert_sent_times::<laravel::mail::Message>(1);
+        let sent = mail.sent::<laravel::mail::Message>();
+        assert!(sent[0].text().unwrap().contains("disk is full"));
+        assert_eq!(sent[0].to()[0].email(), "your@example.com");
+    })
+    .await;
 }
 
-#[test]
-fn webhook_transport_failures_do_not_expose_access_tokens_in_the_url() {
-    let channel = WebhookChannel::new(WebhookKind::Json).unwrap();
-    let notification = DefaultNotification {
-        locale: "en".into(),
-        application_name: "My application".into(),
-    }
-    .make(&Event {
-        name: "BackupWasSuccessful".into(),
-        payload: json!({}),
-    })
-    .unwrap();
-    let error = channel
-        .send(
-            &json!({"url": "http://127.0.0.1:0/route-secret"}),
-            &notification,
-        )
-        .unwrap_err();
-    assert!(!error.to_string().contains("route-secret"), "{error}");
-}
-
-#[test]
-fn mail_reaches_an_smtp_server_with_subject_recipients_and_body() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let server = std::thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        let mut reader = BufReader::new(stream);
-        reader
-            .get_mut()
-            .write_all(b"220 localhost ESMTP\r\n")
-            .unwrap();
-        let mut transcript = String::new();
-        let mut data = false;
-        loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line).unwrap() == 0 {
-                break;
-            }
-            transcript.push_str(&line);
-            let response = if data && line != ".\r\n" {
-                continue;
-            } else if data {
-                data = false;
-                "250 queued\r\n"
-            } else if line.starts_with("EHLO") {
-                "250 localhost\r\n"
-            } else if line.starts_with("DATA") {
-                data = true;
-                "354 send message\r\n"
-            } else if line.starts_with("QUIT") {
-                reader.get_mut().write_all(b"221 bye\r\n").unwrap();
-                break;
-            } else {
-                "250 ok\r\n"
-            };
-            reader.get_mut().write_all(response.as_bytes()).unwrap();
-        }
-        transcript
-    });
-    let notification = DefaultNotification {
-        locale: "en".into(),
-        application_name: "My application".into(),
-    }
-    .make(&Event {
-        name: "BackupHasFailed".into(),
-        payload: json!({"disk_name": "local", "error": "disk is full"}),
-    })
-    .unwrap();
-    let channel = MailChannel {
-        transport: lettre::SmtpTransport::builder_dangerous("127.0.0.1")
-            .port(port)
-            .timeout(Some(Duration::from_secs(10)))
-            .build(),
-    };
-    channel
-        .send(
-            &json!({"from": "backup@example.com", "to": ["one@example.com", "two@example.com"]}),
-            &notification,
-        )
+#[laravel::test(app = common::app)]
+async fn notification_suppression_keeps_real_events_and_unsupported_channels_fail() {
+    let fake = laravel::event::fake();
+    let mail = laravel::mail::fake();
+    let mut handler = EventHandler::new(Default::default());
+    handler
+        .event_without_notifications("BackupWasSuccessful", json!({}))
+        .await
         .unwrap();
-    drop(channel);
-    let message = server.join().unwrap();
-    assert!(message.contains("RCPT TO:<one@example.com>"));
-    assert!(message.contains("RCPT TO:<two@example.com>"));
-    assert!(message.contains("Subject:"));
-    assert!(message.contains("disk is full"));
+    fake.assert_dispatched::<Event>();
+    mail.assert_nothing_sent();
+    handler
+        .config
+        .notifications
+        .insert("BackupWasSuccessful".into(), vec!["smtp".into()]);
+    let error = handler
+        .event("BackupWasSuccessful", json!({}))
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unsupported backup notification channel `smtp`")
+    );
 }
+
+#[tokio::test]
+async fn real_mail_transport_errors_propagate() {
+    let app = laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_config(|config, _| {
+            config.mail.default = "resend".into();
+        })
+        .create();
+    app.scope(async || {
+        let handler = EventHandler::new(Default::default());
+        assert!(
+            handler
+                .event("BackupHasFailed", json!({"error": "failed"}))
+                .await
+                .is_err()
+        );
+    })
+    .await;
+}
+
 #[test]
 fn all_bundled_locales_render_all_six_notification_types() {
     let locales: serde_json::Value =

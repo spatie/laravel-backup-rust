@@ -1,35 +1,46 @@
 use crate::{Result, invalid, logical_path};
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
+use futures_util::TryStreamExt;
+use laravel::{config::filesystems::DiskConfig, storage::Disk};
 use serde::{Deserialize, Serialize};
-use spatie_laravel_contracts::Disk;
-use std::{collections::BTreeMap, io::Read};
+use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Default)]
 pub struct Storage {
-    disks: BTreeMap<String, Box<dyn Disk + Send>>,
-    pub backup_options: BTreeMap<String, BTreeMap<String, String>>,
+    disks: BTreeMap<String, Disk>,
+    local_roots: Vec<PathBuf>,
 }
 impl Storage {
-    pub fn add(&mut self, name: impl Into<String>, disk: impl Disk + Send + 'static) {
-        self.disks.insert(name.into(), Box::new(disk));
+    pub fn from_framework() -> Self {
+        let mut storage = Self::default();
+        let config = laravel::config();
+        for disk in config.filesystems.disks.values() {
+            if let DiskConfig::Local(local) = disk {
+                storage
+                    .local_roots
+                    .push(config.app.base_path.join(&local.root));
+            }
+        }
+        storage
     }
-    pub fn disk(&self, name: &str) -> Result<&(dyn Disk + Send)> {
+    pub fn add(&mut self, name: impl Into<String>, config: impl Into<DiskConfig>) -> Result<()> {
+        let config = config.into();
+        if let DiskConfig::Local(local) = &config {
+            self.local_roots
+                .push(laravel::config().app.base_path.join(&local.root));
+        }
         self.disks
-            .get(name)
-            .map(|disk| disk.as_ref())
-            .ok_or_else(|| invalid(format!("disk `{name}` is not configured")))
+            .insert(name.into(), laravel::storage::build(config)?);
+        Ok(())
     }
-    pub fn disk_mut(&mut self, name: &str) -> Result<&mut (dyn Disk + Send + 'static)> {
-        self.disks
-            .get_mut(name)
-            .map(|disk| disk.as_mut())
-            .ok_or_else(|| invalid(format!("disk `{name}` is not configured")))
+    pub fn disk(&self, name: &str) -> Result<Disk> {
+        match self.disks.get(name) {
+            Some(disk) => Ok(disk.clone()),
+            None => Ok(laravel::storage::disk(name)?),
+        }
     }
-    pub fn local_roots(&self) -> Vec<std::path::PathBuf> {
-        self.disks
-            .values()
-            .filter_map(|disk| disk.local_root())
-            .collect()
+    pub fn local_roots(&self) -> &[PathBuf] {
+        &self.local_roots
     }
 }
 
@@ -40,11 +51,11 @@ pub struct Backup {
     pub size_in_bytes: u64,
 }
 impl Backup {
-    pub fn stream(&self, disk: &dyn Disk) -> Result<Box<dyn Read + Send>> {
-        Ok(disk.read(&self.path)?)
+    pub async fn stream(&self, disk: &Disk) -> Result<laravel::storage::ReadFile> {
+        Ok(disk.read_stream(&self.path).await?)
     }
-    pub fn delete(&self, disk: &mut dyn Disk) -> Result<()> {
-        Ok(disk.delete(&self.path)?)
+    pub async fn delete(&self, disk: &Disk) -> Result<()> {
+        Ok(disk.delete(&self.path).await?)
     }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -83,56 +94,58 @@ impl BackupDestination {
             backup_name,
         })
     }
-    pub fn backups(&self, storage: &Storage, timezone: chrono_tz::Tz) -> Result<BackupCollection> {
+    pub async fn backups(
+        &self,
+        storage: &Storage,
+        timezone: chrono_tz::Tz,
+    ) -> Result<BackupCollection> {
         let prefix = format!("{}/", self.backup_name);
         let mut backups = Vec::new();
-        for entry in storage
-            .disk(&self.disk_name)?
-            .list_metadata(&self.backup_name)?
-        {
-            let Some(basename) = entry.path.strip_prefix(&prefix) else {
+        let disk = storage.disk(&self.disk_name)?;
+        let mut entries = disk.files(&self.backup_name);
+        while let Some(path) = entries.try_next().await? {
+            let Some(basename) = path.strip_prefix(&prefix) else {
                 continue;
             };
             if basename.contains('/') || !basename.ends_with(".zip") {
                 continue;
             }
-            logical_path(&entry.path)?;
+            logical_path(&path)?;
+            let metadata = disk.metadata(&path).await?;
             let date = NaiveDateTime::parse_from_str(basename, "%Y-%m-%d-%H-%M-%S.zip")
                 .ok()
                 .and_then(|date| timezone.from_local_datetime(&date).earliest())
                 .map(|date| date.with_timezone(&Utc))
-                .or_else(|| DateTime::from_timestamp(entry.modified, 0))
+                .or_else(|| metadata.last_modified.map(DateTime::<Utc>::from))
                 .ok_or_else(|| invalid("invalid backup modification timestamp"))?;
             backups.push(Backup {
-                path: entry.path,
+                path,
                 date,
-                size_in_bytes: entry.size,
+                size_in_bytes: metadata.size,
             });
         }
         backups.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| b.path.cmp(&a.path)));
         Ok(BackupCollection(backups))
     }
-    pub fn summary(&self, storage: &Storage, timezone: chrono_tz::Tz) -> serde_json::Value {
-        match self.backups(storage, timezone) {
+    pub async fn summary(&self, storage: &Storage, timezone: chrono_tz::Tz) -> serde_json::Value {
+        match self.backups(storage, timezone).await {
             Ok(backups) => backups.summary(),
             Err(error) => serde_json::json!({"error": error.to_string()}),
         }
     }
-    pub fn write(&self, storage: &mut Storage, path: &std::path::Path) -> Result<()> {
+    pub async fn write(&self, storage: &mut Storage, path: &std::path::Path) -> Result<()> {
         let filename = path
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| invalid("invalid archive filename"))?;
-        let options = storage
-            .backup_options
-            .get(&self.disk_name)
-            .cloned()
-            .unwrap_or_default();
-        storage.disk_mut(&self.disk_name)?.write_with_headers(
-            &format!("{}/{filename}", self.backup_name),
-            &mut std::fs::File::open(path)?,
-            &options,
-        )?;
+        let file = tokio::fs::File::open(path).await?;
+        storage
+            .disk(&self.disk_name)?
+            .write_stream(
+                &format!("{}/{filename}", self.backup_name),
+                tokio_util::io::ReaderStream::new(file),
+            )
+            .await?;
         Ok(())
     }
 }

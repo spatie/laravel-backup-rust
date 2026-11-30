@@ -5,11 +5,6 @@ updates:
     schedule:
       interval: weekly
     labels: [dependencies]
-  - package-ecosystem: cargo
-    directory: /framework
-    schedule:
-      interval: weekly
-    labels: [dependencies]
   - package-ecosystem: github-actions
     directory: /
     schedule:

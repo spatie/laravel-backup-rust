@@ -3,7 +3,7 @@ title: Introduction
 weight: 1
 ---
 
-This package creates a backup of your application. The backup is a zipfile that contains all files in the directories you specify along with a dump of your database. The backup can be stored on any of the filesystems you have configured. The package can also notify you via Mail, Slack or any notification provider when something goes wrong with your backups.
+This private package creates a ZIP containing the application files you select and a native database dump. It writes backups to real Laravel storage disks and can notify you through Laravel mail. Other channels belong in application listeners. See the installation guide for the real provider, configuration and scheduler setup.
 
 Feeling paranoid about backups? Don't be! You can backup your application to multiple filesystems at once.
 

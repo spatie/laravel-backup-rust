@@ -3,53 +3,20 @@ title: Customizing the notifiable
 weight: 3
 ---
 
-Notifications are sent to a notifiable. A notifiable provides configuration values that determine how notifications will be sent.
+The old package-specific `Notifiable` interface has been removed. Built-in mail recipients come from `notifications.routes.mail.to`, as one address or an array of addresses. Sender and transport settings belong to Laravel's mail configuration.
 
-By default the package uses `NotificationsConfig` as its notifiable. This reads the config file. All mail notifications will be sent to the mail address specified in `notifications.routes.mail.to`.
-
-If you use a channel that needs to get some extra information out of the notifiable you can easily implement your own notifiable.
-
-Here's how that might look like:
+For application-specific recipients or channels, listen to `spatie_backup::notifications::Event` in Laravel and send an application notification to a recipient implementing the real framework contracts. For mail, that contract is `ReceivesMail`:
 
 ```rust
-use spatie_backup::notifications::Notifiable;
-# use spatie_backup::{Result, notifications::NotificationsConfig};
-# use spatie_laravel_contracts::Event;
-# use serde_json::Value;
+struct BackupOperator(String);
 
-struct BackupNotifiable {
-#     config: Value,
-#     default: NotificationsConfig,
-}
-
-impl Notifiable for BackupNotifiable {
-    fn route_notification_for(&self, channel: &str, event: &Event) -> Result<Value> {
-        if channel == "another_notification_channel" {
-            return Ok(self.config["notifications"]["another_notification_channel"]["property"].clone());
-        }
-        self.default.route_notification_for(channel, event)
+impl laravel::notification::ReceivesMail for BackupOperator {
+    fn mail_address(&self) -> Option<laravel::mail::Address> {
+        Some(laravel::mail::Address::new(&self.0))
     }
 }
-# let notifiable = BackupNotifiable { config: serde_json::json!({"notifications": {"another_notification_channel": {"property": "channel route"}}}), default: NotificationsConfig::default() };
-# let event = Event { name: "BackupHasFailed".into(), payload: serde_json::json!({}) };
-# assert_eq!(notifiable.route_notification_for("another_notification_channel", &event)?, "channel route");
-# assert_eq!(notifiable.route_notification_for("mail", &event)?["to"], "your@example.com");
-# Ok::<(), Box<dyn std::error::Error>>(())
+# use laravel::notification::ReceivesMail;
+# assert_eq!(BackupOperator("operator@example.com".into()).mail_address().unwrap().email(), "operator@example.com");
 ```
 
-Don't forget to register the notifiable on the event handler:
-
-```rust
-# use spatie_backup::{Result, notifications::{EventHandler, NotificationsConfig, Notifiable}};
-# use spatie_laravel_contracts::Event;
-# use serde_json::Value;
-# use std::sync::Arc;
-# struct BackupNotifiable;
-# impl Notifiable for BackupNotifiable { fn route_notification_for(&self, channel: &str, event: &Event) -> Result<Value> { NotificationsConfig::default().route_notification_for(channel, event) } }
-# let mut handler = EventHandler::new(NotificationsConfig::default());
-# let notifiable = BackupNotifiable;
-handler.notifiable = Some(Arc::new(notifiable));
-# let event = Event { name: "BackupHasFailed".into(), payload: serde_json::json!({}) };
-# assert_eq!(handler.notifiable.as_ref().unwrap().route_notification_for("mail", &event)?["to"], "your@example.com");
-# Ok::<(), Box<dyn std::error::Error>>(())
-```
+There is no `handler.notifiable` override. Keep routing and channel-specific application policy in real Laravel listeners and notifications. Remove the built-in event's mail entry when the listener replaces that delivery, so recipients do not receive two notifications.

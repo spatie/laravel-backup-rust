@@ -74,10 +74,16 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-    #[error(transparent)]
-    Framework(#[from] spatie_laravel_contracts::Error),
+    #[error("framework operation failed: {0}")]
+    Framework(String),
     #[error(transparent)]
     Zip(#[from] zip::result::ZipError),
+}
+
+impl From<laravel::Error> for Error {
+    fn from(error: laravel::Error) -> Self {
+        Self::Framework(error.to_string())
+    }
 }
 
 pub(crate) fn invalid(message: impl Into<String>) -> Error {

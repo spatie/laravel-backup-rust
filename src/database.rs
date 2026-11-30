@@ -23,6 +23,79 @@ pub struct DbDumperFactory {
     pub compressors: BTreeMap<String, CompressorFactory>,
 }
 impl DbDumperFactory {
+    /// Import the application's actual database manager configuration, without opening pools.
+    pub fn from_framework() -> Result<Self> {
+        use laravel::config::database::{Host, Source};
+        #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+        use laravel::db::sqlx::ConnectOptions;
+
+        let mut factory = Self::default();
+        let manager = laravel::db::manager();
+        for name in manager.connection_names() {
+            let connection = manager.configuration(&name)?;
+            // A dump uses the first reader, or the writer when no read endpoint is configured.
+            let endpoint = connection
+                .read
+                .as_ref()
+                .or(connection.write.as_ref())
+                .and_then(|endpoint| endpoint.hosts.first());
+            let source = match endpoint {
+                Some(Host::Url(url)) => Source::Url(url.clone()),
+                _ => connection.source.clone(),
+            };
+            let mut source = match &source {
+                Source::Url(url) => url.clone(),
+                Source::Sqlite(options) => {
+                    if endpoint.is_some_and(|host| matches!(host, Host::Address(_))) {
+                        return Err(invalid("SQLite does not support host overrides"));
+                    }
+                    factory.connections.insert(name, sqlite_connection(options));
+                    continue;
+                }
+                #[cfg(feature = "database-postgres")]
+                Source::Postgres(options) => options.to_url_lossy().to_string(),
+                #[cfg(feature = "database-mysql")]
+                Source::MySql(options) => options.to_url_lossy().to_string(),
+                #[cfg(feature = "database-mysql")]
+                Source::MariaDb(options) => options
+                    .to_url_lossy()
+                    .to_string()
+                    .replacen("mysql:", "mariadb:", 1),
+                _ => {
+                    return Err(invalid(format!(
+                        "unsupported typed database source for `{name}`; enable its database feature or use a URL"
+                    )));
+                }
+            };
+            if let Some(Host::Address(address)) = endpoint {
+                if source.starts_with("sqlite:") {
+                    return Err(invalid("SQLite does not support host overrides"));
+                }
+                let mut url =
+                    url::Url::parse(&source).map_err(|_| invalid("invalid database URL"))?;
+                let endpoint = url::Url::parse(&format!("tcp://{address}"))
+                    .map_err(|_| invalid("invalid read host"))?;
+                url.set_host(endpoint.host_str())
+                    .map_err(|_| invalid("invalid read host"))?;
+                if let Some(port) = endpoint.port() {
+                    url.set_port(Some(port))
+                        .map_err(|_| invalid("invalid read port"))?;
+                }
+                source = url.into();
+            }
+            let value = if source.starts_with("sqlite:") {
+                let options: laravel::db::sqlx::sqlite::SqliteConnectOptions = source
+                    .parse()
+                    .map_err(|_| invalid(format!("invalid SQLite source for `{name}`")))?;
+                sqlite_connection(&options)
+            } else {
+                json!({"url": source})
+            };
+            factory.connections.insert(name, value);
+        }
+        Ok(factory)
+    }
+
     pub fn extend(&mut self, driver: impl Into<String>, factory: DumperFactory) {
         self.custom
             .insert(driver.into().to_ascii_lowercase(), factory);
@@ -155,9 +228,14 @@ impl DbDumperFactory {
                 _ => return Err(invalid("dump options must be an object or array")),
             }
         }
+        if dumper.database() == Database::Sqlite && dumper.get_db_name() == ":memory:" {
+            return Err(invalid(
+                "native backups require a file-backed SQLite database; an external sqlite3 process cannot read the application's in-memory database",
+            ));
+        }
         Ok(dumper)
     }
-    pub fn dump(
+    pub async fn dump(
         &self,
         config: &BackupConfig,
         allowed: &[String],
@@ -194,10 +272,12 @@ impl DbDumperFactory {
                 };
             }
             lifecycle.dumping_database(name, &mut dumper)?;
-            lifecycle.event(
-                "DumpingDatabase",
-                json!({"connection": name, "database": dumper.get_db_name()}),
-            )?;
+            lifecycle
+                .event(
+                    "DumpingDatabase",
+                    json!({"connection": name, "database": dumper.get_db_name()}),
+                )
+                .await?;
             let kind = match dumper.database() {
                 Database::MySql => "mysql",
                 Database::MariaDb => "mariadb",
@@ -256,11 +336,31 @@ impl DbDumperFactory {
             }
             let path = directory.join("db-dumps").join(filename);
             std::fs::create_dir_all(path.parent().ok_or_else(|| invalid("invalid dump path"))?)?;
-            dumper.dump_to_file(&path)?;
+            let output = path.clone();
+            tokio::task::spawn_blocking(move || dumper.dump_to_file(output))
+                .await
+                .map_err(|error| crate::Error::Backup(error.to_string()))??;
             paths.push(path);
         }
         Ok(paths)
     }
+}
+fn sqlite_connection(options: &laravel::db::sqlx::sqlite::SqliteConnectOptions) -> Value {
+    use laravel::db::sqlx::ConnectOptions;
+    // SQLx 0.9's URL serializer panics on its own generated in-memory filenames.
+    // A safe filename lets us inspect mode without serializing the actual filesystem path.
+    let memory = options
+        .clone()
+        .filename("/backup-probe.sqlite")
+        .to_url_lossy()
+        .query_pairs()
+        .any(|(key, value)| key == "mode" && value == "memory");
+    let path = if memory {
+        PathBuf::from(":memory:")
+    } else {
+        laravel::config().app.base_path.join(options.get_filename())
+    };
+    json!({"driver": "sqlite", "database": path})
 }
 fn strings(value: &Value) -> Result<Vec<String>> {
     if let Some(value) = value.as_str() {

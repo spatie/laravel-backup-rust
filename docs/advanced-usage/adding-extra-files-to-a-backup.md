@@ -12,7 +12,7 @@ However, if you have cases where you need to add additional files to a particula
 Right after the manifest is created and **before** the zip file is created the `BackupManifestWasCreated` event is fired. This is what it looks like:
 
 ```rust
-# use spatie_laravel_contracts::Event;
+use spatie_backup::notifications::Event;
 use spatie_backup::Manifest;
 # let manifest = Manifest::default();
 
@@ -30,6 +30,7 @@ use spatie_backup::{Lifecycle, Manifest};
 # use spatie_backup::Result;
 # use std::path::PathBuf;
 # struct Listener { path1: PathBuf, path2: PathBuf }
+# #[async_trait::async_trait]
 # impl Lifecycle for Listener {
 fn manifest_was_created(&self, manifest: &mut Manifest) -> Result<()> {
     manifest.add_files([self.path1.clone(), self.path2.clone()]);

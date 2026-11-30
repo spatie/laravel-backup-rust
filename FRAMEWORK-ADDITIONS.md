@@ -1,27 +1,25 @@
-# Framework additions
+# Framework integration
 
-`framework/` is a local path dependency based on private `spatie/framework-rust` revision `134cf5b4b69e998a85ec45ef68d184de33ea08eb`. Its original contracts and runtime remain available. Nothing was pushed back to that repository. Replace package-facing traits with a host adapter when the target framework is available; no compatibility with an unavailable framework is claimed.
+The former bundled framework contracts and development runtime have been removed. The package depends on the unmodified crates.io release `laravel-rust` 0.1.0, imported as `laravel`. This document is private.
 
-## Contracts
+`BackupServiceProvider` implements Laravel's `ServiceProvider`, installs the typed backup config section, binds a `tokio::sync::Mutex<BackupManager>` in the container, and registers four real console commands. The manager resolves configuration from `laravel::config()`, disks from `laravel::storage` and connection settings from `laravel::db::manager()`. Register application overrides with `Application::configure().with_config(...)`.
 
-- `Disk`: added `read`, `write`, `write_with_headers`, `files`, `metadata`, `list_metadata`, and `local_root`, plus `FileMetadata`. Existing byte-based implementations remain valid through compatibility defaults; listing/metadata defaults explicitly fail when unsupported.
-- `notifications`: `Notification`, `NotificationLevel`, and synchronous `NotificationChannel`. A message separates subject, channel title, body, ordered fields and webhook data. Routes are JSON supplied by a notifiable.
-- `scheduling`: `ScheduledCommand` and `Scheduler` registration, with five-field cron expressions and IANA timezone names. Hosts own supervision and overlap policy.
-- `locking`: `AtomicLocks` and an owned `LockGuard`. Hosts can substitute a central lease service without changing backup code.
-- Existing `Config`, `Runtime`, `ServiceProvider`, `Container`, `Commands`, `Events`, `Reporter`, and error contracts are reused unchanged.
+The engine and lifecycle event methods are async. Files are streamed into real storage disks. Native dump processes run on Tokio's blocking pool; ZIP creation and verification are synchronous CPU/file work, so large archives can occupy a runtime worker. Dedicated console processes are recommended for backups. No nested Tokio runtime or synchronous cloud adapter remains.
 
-## Adapters
+The database bridge translates Laravel's connection settings into `spatie-db-dumper` builders. SQLite uses SQLx's actual URL parser and the application's base directory. Dumps use the first configured reader or otherwise the writer. Reader failover, sticky-session state, session initialization SQL and SQLx-only options are not reproduced by native command-line tools. Use `Lifecycle::dumping_database` to configure tool-specific options. Native processes cannot dump in-memory SQLite; that fails explicitly.
 
-- `filesystem::LocalDisk`: streamed reads/writes, atomic staging, path/symlink checks, recursive listing and stat metadata. `local_root` allows automatic exclusion of backup output from file selection.
-- `cloud::CloudDisk`: S3, Azure Blob and GCS via `object_store` 0.14.2. Writes use 64 KiB copy chunks, an 8 MiB multipart buffer and one concurrent part. Failed multipart uploads abort. Listing uses provider metadata without downloading archive contents. Existing signing/public URL support is retained, though backups do not need public URLs.
-- `notifications::MailChannel`: SMTP through a configured `lettre::SmtpTransport`; the standalone host configures STARTTLS. Text bodies include the destination property fields.
-- `notifications::WebhookChannel`: Slack attachment payloads, bounded Discord embeds, and generic JSON. Requests have a 30-second timeout, reject redirects, and propagate HTTP errors. Channel customization remains behind `NotificationChannel`.
-- `scheduling::LocalScheduler`: validates cron/timezones, runs due registered commands, and deduplicates a minute within the scheduler instance. It is not a durable scheduler or an overlap lock.
-- `locking::FileLocks`: OS advisory locks released on guard drop. Contention is recognized using `fs2`'s platform-specific error code; other I/O errors propagate. A common directory is required; unrelated local disks do not coordinate multiple servers.
-- `adapters::FileReporter`: append-only JSON-lines command reports. It does not create missing parent directories, rotate logs, redact custom messages or synchronize independent writers.
+All lifecycle events go through `laravel::event::dispatch` as `spatie_backup::notifications::Event`. Mutable manifest/dumper/ZIP hooks remain package-specific because observational events do not grant mutable access to the running job. Mail is a real Laravel `Notification` implementing `ToMail`; recipients implement `ReceivesMail`. Tests use the actual log transport as well as Laravel's own mail capture for rendered-message assertions.
 
-## Provenance
+`--isolated` uses `laravel::cache::lock` with a 24-hour lease and owned release on normal errors or cancellation. Run, cleanup, monitoring and listing share the lock key. Memory cache does not coordinate separate processes. Configure a shared database or Redis store for that. Laravel's console signal traps set the backup cancellation flag for Ctrl+C and, on Unix, SIGTERM. Signal callbacks run when the command yields; synchronous ZIP work and native processes are not forcibly interrupted. Temporary directories are cleaned on normal unwinding, not after SIGKILL or power loss.
 
-The filesystem/cloud streaming adapters start from the earlier private media port (`laravel-medialibrary-rust`, revision `8723cfffa576122859dd03509e84bb95f2aa241e`) and add backup inventories, modification timestamps and local-root discovery. The scheduler registration shape follows the earlier private health port (`laravel-health-rust`, revision `ab9d764bcbedf61a1c61b9c97e9ba208ac0a6104`); this copy adds actual due-command execution. No durable queue was needed: backup commands and notification transports are synchronous.
+Scheduling uses Laravel's `with_schedule` registration and `schedule:run`. Logging uses `tracing` through Laravel's logging subscriber. The old custom scheduler, file locks, reporters and `BACKUP_HOST_CONFIG` do not exist anymore.
 
-Application files and object listings are represented as vectors and can grow with the number of entries; archive bytes are streamed. The synchronous cloud adapter owns a Tokio runtime and should be called from synchronous host commands, not nested inside an async runtime. Local paths must be trusted against concurrent replacement. Live cloud-provider access and distributed locking have not been exercised here. See [PARITY.md](PARITY.md) for operational and security differences.
+## Gaps handled explicitly
+
+- No SMTP mail in 0.1.0. Configure the real log, Resend or optional SES transport instead. No `lettre` adapter remains.
+- No Azure/GCS storage driver in 0.1.0. Local and optional S3 use the framework's implementations. Other storage drivers must be added to the framework rather than hidden behind another backup disk trait.
+- No localization service. The original 31 catalogs remain private package content with English fallback.
+- Built-in backup notifications currently support mail. For Slack or another channel, listen to the backup event and send your own Laravel notification. Unknown channel names fail rather than being silently discarded.
+- No per-write metadata/header option in the framework disk API. The old backup-specific `backup_options` map is removed; configure storage policy on the real disk/provider.
+
+No upstream framework source has been modified, copied into this package or patched in Cargo.

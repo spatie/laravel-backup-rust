@@ -3,65 +3,26 @@ title: Sending notifications
 weight: 1
 ---
 
-The package uses the host's native notifications to let you know that your backups are ok, or not. Out of the box it can send notifications via mail, Slack, Discord, and a generic webhook channel (useful for Mattermost, Microsoft Teams, or custom integrations).
+The provider's default event handler dispatches real Laravel events and sends mail through `laravel::notification`. The package's notification implements Laravel's `Notification` and `ToMail`; each recipient implements `ReceivesMail`.
 
 ## Configuration
 
-This is the portion of the configuration that will determine when and how notifications will be sent.
+Choose the events that should send mail and configure the recipients in the backup section:
 
 ```rust
-# use spatie_backup::Config;
-# use std::collections::BTreeMap;
-# let mut config = Config::default();
-// You can get notified when specific events occur. Out of the box you can use mail and Slack.
-config.notifications.notifications = BTreeMap::from([
-    ("BackupHasFailed".into(), vec!["mail".into()]),
-    ("UnhealthyBackupWasFound".into(), vec!["mail".into()]),
-    ("CleanupHasFailed".into(), vec!["mail".into()]),
-    ("BackupWasSuccessful".into(), vec!["mail".into()]),
-    ("HealthyBackupWasFound".into(), vec!["mail".into()]),
-    ("CleanupWasSuccessful".into(), vec!["mail".into()]),
-]);
-config.notifications.routes = BTreeMap::from([
-    ("mail".into(), serde_json::json!({
-        "to": "your@example.com",
-        "from": format!("{} <{}>",
-            std::env::var("MAIL_FROM_NAME").unwrap_or_else(|_| "Example".into()),
-            std::env::var("MAIL_FROM_ADDRESS").unwrap_or_else(|_| "hello@example.com".into())),
-    })),
-    ("slack".into(), serde_json::json!({
-        "url": "",
-        // If this is set to null the default channel of the webhook will be used.
-        "channel": null,
-        "username": null,
-        "icon_emoji": null,
-    })),
-    ("discord".into(), serde_json::json!({
-        "url": "",
-        // If this is an empty string, the name field on the webhook will be used.
-        "username": "",
-        // If this is an empty string, the avatar on the webhook will be used.
-        "avatar_url": "",
-    })),
-    // A generic webhook channel that POSTs JSON to a URL.
-    // Useful for Mattermost, Microsoft Teams, or custom integrations.
-    ("webhook".into(), serde_json::json!({"url": ""})),
-]);
-# config.validate()?;
-# assert_eq!(config.notifications.notifications["BackupHasFailed"], ["mail"]);
-# assert_eq!(config.notifications.routes["discord"]["username"], "");
-# Ok::<(), Box<dyn std::error::Error>>(())
+let mut config = spatie_backup::Config::default();
+config.notifications.routes.insert("mail".into(), serde_json::json!({
+    "to": ["backups@example.com", "operations@example.com"]
+}));
+config.notifications.locale = "en".into();
+config.notifications.application_name = "My application (production)".into();
+# assert_eq!(config.notifications.routes["mail"]["to"][0], "backups@example.com");
 ```
 
-The standalone host registers Slack, Discord and generic webhook transports. Add an `smtp` entry to `BACKUP_HOST_CONFIG` to register mail:
+The default event map enables mail for `BackupHasFailed`, `BackupWasSuccessful`, `CleanupHasFailed`, `CleanupWasSuccessful`, `HealthyBackupWasFound` and `UnhealthyBackupWasFound`. Remove an entry or set its channel list to empty to stop sending for that event. `--disable-notifications` suppresses mail without suppressing Laravel events or mutable lifecycle hooks.
 
-```json
-{
-  "smtp": {
-    "host": "smtp.example.com", "port": 587,
-    "username_env": "SMTP_USERNAME", "password_env": "SMTP_PASSWORD"
-  }
-}
-```
+Configure the sender and mail transport in Laravel's `config.mail`, not the backup route. Laravel 0.1.0 has log and Resend transports, and optional SES support when the application enables the framework's `ses` feature. Its default log transport logs mail rather than delivering it to an inbox. SMTP is not supported upstream; the old package-owned SMTP adapter has been removed. Use a real delivery transport in production. Delivery errors propagate and can fail the command.
 
-Mail uses STARTTLS. Recipient routes accept one address or an array of addresses. Embedded hosts can register their own `MailChannel` with a different SMTP transport. Unknown channels and non-successful webhook responses return errors rather than silently dropping notifications.
+Built-in backup notifications currently support `mail` only. Unknown channel names fail explicitly. Use application listeners and Laravel notifications for Slack or another channel. No replacement notification/channel runtime is bundled.
+
+The original 31 message catalogs remain package content because Laravel 0.1.0 has no localization API. Unknown locale/key pairs fall back to English. Mail is plain text and includes destination/error details; do not put secrets into custom exception messages.

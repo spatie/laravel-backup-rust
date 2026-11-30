@@ -13,10 +13,11 @@ cargo run -- backup:run --isolated
 
 The first server to obtain the task will secure an atomic lock on the job to prevent other servers from running the same task at the same time.
 
-> The included file lock adapter coordinates processes using the same lock directory. Multiple servers must share a filesystem with working cross-host advisory locks, or the host must supply an `AtomicLocks` implementation backed by a central lock service. Independent local directories do not coordinate servers.
+The package uses Laravel's real cache lock `spatie-backup`, with a 24-hour lease shared by all four commands. Configure a shared database or Redis cache store before relying on isolation across processes or servers. The default memory cache coordinates only one application process. A command running longer than the lease may overlap another process. Normal completion, errors and cancellation release the lock through Laravel's lock guard.
 
 The following commands support the `--isolated` option:
 
 - `backup:run`
 - `backup:clean`
 - `backup:monitor`
+- `backup:list`

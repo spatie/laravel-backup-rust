@@ -3,7 +3,7 @@ title: Events
 weight: 2
 ---
 
-These events are fired during the backup process. `EventHandler.events` accepts the framework's event dispatcher. Event names below are strings, with JSON payloads. Use the typed `Lifecycle` hooks when you need to modify a manifest, archive or database dumper.
+These events are dispatched through Laravel's typed event bus as `spatie_backup::notifications::Event`. Listen with `with_events` and `laravel::event::Event<spatie_backup::notifications::Event>`. Each value has a string name and JSON payload. Use the mutable `Lifecycle` hooks when you need to change a manifest, archive or database dumper.
 
 ## BackupWasSuccessful
 

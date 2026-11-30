@@ -1,146 +1,246 @@
-use chrono::{TimeZone, Utc};
 use clap::Parser;
-use spatie_backup::{
-    BackupServiceProvider, Config, Lifecycle, Result, Storage,
-    commands::{BackupManager, Cli},
-    notifications::EventHandler,
+use laravel::{
+    config::{database::ConnectionConfig, filesystems::LocalDisk},
+    testing::MakesConsoleRequests,
+    time::ToSpan,
 };
-use spatie_laravel_contracts::scheduling::{ScheduledCommand, Scheduler};
-use spatie_laravel_contracts::{Runtime, ServiceProvider, instance, locking::AtomicLocks};
-use spatie_laravel_standin::{
-    Application, filesystem::LocalDisk, locking::FileLocks, scheduling::LocalScheduler,
+use spatie_backup::{
+    BackupServiceProvider, Config, Lifecycle, Result,
+    commands::{BackupManager, Cli},
 };
 use std::{
     fs,
+    io::Read,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
 };
 
-fn fixture() -> (tempfile::TempDir, BackupManager) {
-    let root = tempfile::tempdir().unwrap();
-    let file = root.path().join("source.txt");
-    fs::write(&file, "restorable data").unwrap();
-    let mut config = Config::default();
-    config.backup.source.files.include = vec![file];
-    config.backup.source.databases.clear();
-    config.backup.temporary_directory = root.path().join("temp");
-    let mut storage = Storage::default();
-    storage.add(
-        "local",
-        LocalDisk::new(root.path().join("disk"), None).unwrap(),
-    );
-    (root, BackupManager::new(config, storage))
+fn application(root: &std::path::Path) -> laravel::Application {
+    let root = root.to_owned();
+    laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_providers(|providers| {
+            providers.add(BackupServiceProvider);
+        })
+        .with_config(move |config, _| {
+            config.app.base_path = root.clone();
+            config.filesystems.disks.clear();
+            config
+                .filesystems
+                .add_disk("local", LocalDisk::new(root.join("disk")));
+            config.database.default = "sqlite".into();
+            config.database.add_connection(
+                "sqlite",
+                ConnectionConfig::new(format!(
+                    "sqlite://{}?mode=rwc",
+                    root.join("app.sqlite").display()
+                )),
+            );
+            let mut backup = Config::default();
+            backup.backup.source.files.include = vec![root.join("source.txt")];
+            backup.backup.source.files.relative_path = Some(root.clone());
+            backup.backup.source.databases = vec!["sqlite".into()];
+            backup.backup.temporary_directory = root.join("temp");
+            backup.backup.verify_backup = true;
+            config.set(backup);
+        })
+        .with_schedule(|schedule, _| {
+            schedule
+                .command("backup:run --disable-notifications --filename scheduled.zip")
+                .every_minute();
+        })
+        .create()
 }
+
+#[tokio::test]
+async fn real_commands_dump_the_framework_database_and_restore_files_then_monitor_and_clean() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("source.txt"), "restorable data").unwrap();
+    let app = application(root.path());
+    app.scope(async || {
+        laravel::db::query!("CREATE TABLE invoices(id INTEGER PRIMARY KEY, amount INTEGER)")
+            .statement()
+            .await
+            .unwrap();
+        laravel::db::query!("INSERT INTO invoices VALUES (7, 1234)")
+            .insert()
+            .await
+            .unwrap();
+    })
+    .await;
+    app.command("backup:run --disable-notifications --isolated --filename cancelled.zip")
+        .sends_signal(laravel::console::Signal::Interrupt)
+        .await
+        .assert_failed();
+    assert!(
+        !root
+            .path()
+            .join("disk/laravel-backup/cancelled.zip")
+            .exists()
+    );
+    assert_eq!(fs::read_dir(root.path().join("temp")).unwrap().count(), 0);
+    app.scope(async || {
+        let events = laravel::event::fake();
+        let mail = laravel::mail::fake();
+        app.command("backup:run --filename manual.zip")
+            .await
+            .assert_successful();
+        events.assert_dispatched_where::<spatie_backup::notifications::Event>(|event| {
+            event.name == "BackupWasSuccessful" && event.payload["disk_name"] == "local"
+        });
+        mail.assert_sent_times::<laravel::mail::Message>(1);
+    })
+    .await;
+    let mut archive = zip::ZipArchive::new(
+        fs::File::open(root.path().join("disk/laravel-backup/manual.zip")).unwrap(),
+    )
+    .unwrap();
+    let mut restored = String::new();
+    archive
+        .by_name("source.txt")
+        .unwrap()
+        .read_to_string(&mut restored)
+        .unwrap();
+    assert_eq!(restored, "restorable data");
+    let mut dump = String::new();
+    archive
+        .by_name("db-dumps/sqlite-sqlite-database.sql")
+        .unwrap()
+        .read_to_string(&mut dump)
+        .unwrap();
+    let restored_url = format!(
+        "sqlite://{}?mode=rwc",
+        root.path().join("restored.sqlite").display()
+    );
+    let pool = laravel::db::sqlx::SqlitePool::connect(&restored_url)
+        .await
+        .unwrap();
+    // This is the SQL just extracted from our own temporary backup, not user input.
+    laravel::db::sqlx::raw_sql(laravel::db::sqlx::AssertSqlSafe(dump.as_str()))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let rows: Vec<(i64, i64)> = laravel::db::sqlx::query_as("SELECT id, amount FROM invoices")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, [(7, 1234)]);
+    pool.close().await;
+    drop(archive);
+    app.command("backup:list")
+        .await
+        .assert_successful()
+        .assert_output_contains("manual.zip");
+    app.command("backup:monitor --disable-notifications")
+        .await
+        .assert_successful();
+    fs::write(
+        root.path()
+            .join("disk/laravel-backup/2000-01-01-00-00-00.zip"),
+        "old",
+    )
+    .unwrap();
+    app.command("backup:clean --disable-notifications")
+        .await
+        .assert_successful();
+    assert!(
+        !root
+            .path()
+            .join("disk/laravel-backup/2000-01-01-00-00-00.zip")
+            .exists()
+    );
+    app.command("schedule:run").await.assert_successful();
+    assert!(
+        root.path()
+            .join("disk/laravel-backup/scheduled.zip")
+            .exists()
+    );
+    app.command("backup:run --not-an-option")
+        .await
+        .assert_exit_code(2);
+    app.command("backup:run --only-to-disk missing --disable-notifications")
+        .await
+        .assert_failed();
+}
+
 struct FailOnce(AtomicUsize);
+#[async_trait::async_trait]
 impl Lifecycle for FailOnce {
-    fn zip_was_created(&self, _path: &std::path::Path) -> Result<()> {
+    fn zip_was_created(&self, _: &std::path::Path) -> Result<()> {
         if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
             return Err(spatie_backup::Error::Backup("temporary failure".into()));
         }
         Ok(())
     }
 }
-#[test]
-fn registered_commands_retry_and_scheduler_runs_only_once_in_a_due_minute() {
-    let (_root, mut manager) = fixture();
-    manager.config.backup.tries = 2;
-    manager.lifecycle = Arc::new(FailOnce(AtomicUsize::new(0)));
-    let mut app = Application::default();
-    instance(app.container_mut(), Mutex::new(manager)).unwrap();
-    BackupServiceProvider.register(&mut app).unwrap();
-    let mut scheduler = LocalScheduler::default();
-    scheduler
-        .register(ScheduledCommand {
-            command: "backup:run".into(),
-            arguments: vec![],
-            expression: "30 1 * * *".into(),
-            timezone: "Europe/Brussels".into(),
-        })
-        .unwrap();
-    let now = Utc.with_ymd_and_hms(2026, 11, 23, 0, 30, 0).unwrap();
-    let output = scheduler.run_pending(&app, now).unwrap();
-    assert_eq!(output.len(), 1);
-    assert_eq!(output[0].exit_code, 0, "{}", output[0].stdout);
-    assert!(scheduler.run_pending(&app, now).unwrap().is_empty());
-    assert!(
-        scheduler
-            .run_pending(&app, now + chrono::Duration::minutes(1))
-            .unwrap()
-            .is_empty()
-    );
-    let list = app
-        .commands()
-        .find("backup:list")
-        .unwrap()
-        .run(&app, &[])
-        .unwrap();
-    let statuses: serde_json::Value = serde_json::from_str(&list.stdout).unwrap();
-    assert_eq!(statuses[0]["backups"].as_array().unwrap().len(), 1);
+
+#[tokio::test]
+async fn framework_cache_locks_contend_release_after_failure_and_allow_retry() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("source.txt"), "data").unwrap();
+    let app = application(root.path());
+    app.scope(async || {
+        let lock = laravel::cache::lock("spatie-backup", 24.hours()).unwrap();
+        assert!(lock.acquire().await.unwrap());
+        app.command("backup:run --isolated=42")
+            .await
+            .assert_exit_code(42);
+        lock.release().await.unwrap();
+        let mut manager = BackupManager::from_framework().unwrap();
+        manager.config.backup.source.databases.clear();
+        manager.config.backup.tries = 2;
+        manager.lifecycle = Arc::new(FailOnce(AtomicUsize::new(0)));
+        let cli = Cli::parse_from([
+            "backup",
+            "backup:run",
+            "--isolated",
+            "--disable-notifications",
+        ]);
+        assert_eq!(
+            manager
+                .execute(&cli.command, chrono::Utc::now())
+                .await
+                .unwrap()
+                .0,
+            0
+        );
+        assert!(!lock.is_locked().await.unwrap());
+        manager.config.backup.source.files.include.clear();
+        assert!(
+            manager
+                .execute(&cli.command, chrono::Utc::now())
+                .await
+                .is_err()
+        );
+        assert!(!lock.is_locked().await.unwrap());
+    })
+    .await;
 }
+
 #[test]
-fn isolation_contention_returns_requested_code_and_notification_suppression_keeps_events() {
-    let (root, mut manager) = fixture();
-    let locks = FileLocks {
-        directory: root.path().join("locks"),
-    };
-    let guard = locks.acquire("backup").unwrap().unwrap();
-    manager.locks = Some(Arc::new(locks));
-    let cli = Cli::parse_from(["backup", "backup:run", "--isolated=42"]);
-    assert_eq!(manager.execute(&cli.command, Utc::now()).unwrap().0, 42);
-    drop(guard);
-    struct CountEvents(Arc<AtomicUsize>);
-    impl Lifecycle for CountEvents {
-        fn event(&self, name: &str, _payload: serde_json::Value) -> Result<()> {
-            if name == "BackupWasSuccessful" {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-            Ok(())
-        }
-    }
-    let count = Arc::new(AtomicUsize::new(0));
-    let mut handler = EventHandler::new(manager.config.notifications.clone());
-    handler.hooks = Arc::new(CountEvents(count.clone()));
-    manager.lifecycle = Arc::new(handler);
-    let cli = Cli::parse_from([
-        "backup",
-        "backup:run",
-        "--isolated",
-        "--disable-notifications",
-    ]);
-    assert_eq!(manager.execute(&cli.command, Utc::now()).unwrap().0, 0);
-    assert_eq!(count.load(Ordering::SeqCst), 1);
-}
-#[test]
-fn standalone_config_password_and_named_logging_survive_config_loading() {
-    let (root, mut manager) = fixture();
-    let config = root.path().join("backup.json");
-    let host = root.path().join("host.json");
-    let log = root.path().join("backup.log");
-    manager.config.log_channel = Some("backup".into());
-    manager.config.backup.source.files.relative_path = Some(root.path().to_path_buf());
-    fs::write(&config, serde_json::to_vec(&manager.config).unwrap()).unwrap();
-    fs::write(
-        &host,
-        serde_json::to_vec(&serde_json::json!({
-            "disks": {"local": {"driver": "local", "root": root.path().join("out")}},
-            "log_channels": {"backup": log}
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+fn standalone_binary_runs_the_real_console_with_an_alternate_config() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("source.txt"), "data").unwrap();
+    let mut config = Config::default();
+    config.backup.source.files.include = vec![root.path().join("source.txt")];
+    config.backup.source.files.relative_path = Some(root.path().to_owned());
+    config.backup.source.databases.clear();
+    config.backup.temporary_directory = root.path().join("temp");
+    config.backup.password = Some("secret".into());
+    let path = root.path().join("backup.json");
+    fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_spatie-backup"))
+        .current_dir(root.path())
         .args([
             "backup:run",
             "--config",
-            config.to_str().unwrap(),
+            path.to_str().unwrap(),
             "--disable-notifications",
             "--filename",
             "encrypted.zip",
         ])
-        .env("BACKUP_HOST_CONFIG", host)
-        .env("BACKUP_ARCHIVE_PASSWORD", "test secret")
         .output()
         .unwrap();
     assert!(
@@ -149,20 +249,18 @@ fn standalone_config_password_and_named_logging_survive_config_loading() {
         String::from_utf8_lossy(&output.stderr)
     );
     let mut zip = zip::ZipArchive::new(
-        fs::File::open(root.path().join("out/laravel-backup/encrypted.zip")).unwrap(),
+        fs::File::open(
+            root.path()
+                .join("storage/app/private/laravel-backup/encrypted.zip"),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert!(zip.by_name("source.txt").is_err());
-    let mut restored = String::new();
-    std::io::Read::read_to_string(
-        &mut zip.by_name_decrypt("source.txt", b"test secret").unwrap(),
-        &mut restored,
-    )
-    .unwrap();
-    assert_eq!(restored, "restorable data");
-    assert!(
-        fs::read_to_string(log)
-            .unwrap()
-            .contains("Backup command completed")
-    );
+    let mut text = String::new();
+    zip.by_name_decrypt("source.txt", b"secret")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert_eq!(text, "data");
 }

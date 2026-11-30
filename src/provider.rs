@@ -1,74 +1,167 @@
 use crate::{
-    commands::{BackupManager, Cli},
-    invalid,
+    Config, RunOptions,
+    commands::{BackupCommand, BackupManager, CommonOptions},
 };
-use clap::Parser;
-use spatie_laravel_contracts::{
-    Command, CommandOutput, Runtime, ServiceProvider, instance, resolve,
+use laravel::{
+    config::Env,
+    console::{Console, clap},
+    container::{Inject, Registrar},
+    foundation::ServiceProvider,
 };
-use std::sync::{Arc, Mutex};
+use tokio::sync::Mutex;
 
-/// Bind a configured manager before registering the provider when supplying custom disks/hooks.
+/// Installs the backup config section, manager, and four Laravel console commands.
 pub struct BackupServiceProvider;
+
 impl ServiceProvider for BackupServiceProvider {
-    fn register(&self, runtime: &mut dyn Runtime) -> spatie_laravel_contracts::Result<()> {
-        runtime
-            .config_mut()
-            .defaults("backup", serde_json::to_value(crate::Config::default())?)?;
-        if resolve::<Mutex<BackupManager>>(runtime.container()).is_err() {
-            let config =
-                serde_json::from_value(runtime.config().get("backup").ok_or_else(|| {
-                    spatie_laravel_contracts::Error::Invalid("backup configuration missing".into())
-                })?)?;
-            instance(
-                runtime.container_mut(),
-                Mutex::new(BackupManager::new(config, crate::Storage::default())),
-            )?;
-        }
-        for name in [
-            "backup:run",
-            "backup:clean",
-            "backup:monitor",
-            "backup:list",
-        ] {
-            runtime
-                .commands_mut()
-                .register(Arc::new(RegisteredCommand(name)))?;
-        }
-        Ok(())
+    fn config(&self, config: &mut laravel::config::Config, env: &Env) {
+        let mut backup = Config::default();
+        backup.backup.source.databases = vec![config.database.default.clone()];
+        backup.backup.password = env.get("BACKUP_ARCHIVE_PASSWORD");
+        config.set(backup);
+    }
+
+    fn register(&self, app: &mut Registrar) {
+        app.bind(async |_| Ok(Mutex::new(BackupManager::from_framework()?)));
+        app.commands()
+            .add::<Run>()
+            .add::<Clean>()
+            .add::<Monitor>()
+            .add::<List>();
     }
 }
-struct RegisteredCommand(&'static str);
-impl Command for RegisteredCommand {
-    fn name(&self) -> &'static str {
-        self.0
-    }
-    fn run(
-        &self,
-        runtime: &dyn Runtime,
-        args: &[String],
-    ) -> spatie_laravel_contracts::Result<CommandOutput> {
-        let cli = Cli::try_parse_from(
-            std::iter::once("backup")
-                .chain(std::iter::once(self.0))
-                .chain(args.iter().map(String::as_str)),
+
+#[derive(clap::Parser)]
+#[command(name = "backup:run", about = "Back up application files and databases")]
+struct Run {
+    #[command(flatten)]
+    options: RunOptions,
+    #[command(flatten)]
+    common: CommonOptions,
+}
+
+#[laravel::console::command]
+impl Run {
+    async fn handle(
+        mut self,
+        console: &mut Console,
+        manager: Inject<Mutex<BackupManager>>,
+    ) -> laravel::Result<u8> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = cancelled.clone();
+        let signals = vec![laravel::console::Signal::Interrupt];
+        #[cfg(unix)]
+        let signals = {
+            let mut signals = signals;
+            signals.push(laravel::console::Signal::Terminate);
+            signals
+        };
+        console.trap(signals, move |_| stop.store(true, Ordering::Relaxed))?;
+        self.options.cancelled = Some(cancelled);
+        execute(
+            manager,
+            console,
+            BackupCommand::Run {
+                options: self.options,
+                common: self.common,
+            },
         )
-        .map_err(|error| spatie_laravel_contracts::Error::Invalid(error.to_string()))?;
-        let manager = resolve::<Mutex<BackupManager>>(runtime.container())?;
-        let output = manager
-            .lock()
-            .map_err(|_| {
-                spatie_laravel_contracts::Error::Backend(
-                    invalid("backup manager lock poisoned").to_string(),
-                )
-            })?
-            .execute(&cli.command, chrono::Utc::now());
-        match output {
-            Ok((exit_code, stdout)) => Ok(CommandOutput { exit_code, stdout }),
-            Err(error) => Ok(CommandOutput {
-                exit_code: 1,
-                stdout: error.to_string(),
-            }),
-        }
+        .await
     }
+}
+
+#[derive(clap::Parser)]
+#[command(
+    name = "backup:clean",
+    about = "Remove backups outside the retention policy"
+)]
+struct Clean {
+    #[command(flatten)]
+    common: CommonOptions,
+}
+#[laravel::console::command]
+impl Clean {
+    async fn handle(
+        self,
+        console: &mut Console,
+        manager: Inject<Mutex<BackupManager>>,
+    ) -> laravel::Result<u8> {
+        execute(
+            manager,
+            console,
+            BackupCommand::Clean {
+                common: self.common,
+            },
+        )
+        .await
+    }
+}
+
+#[derive(clap::Parser)]
+#[command(name = "backup:monitor", about = "Check backup health")]
+struct Monitor {
+    #[command(flatten)]
+    common: CommonOptions,
+}
+#[laravel::console::command]
+impl Monitor {
+    async fn handle(
+        self,
+        console: &mut Console,
+        manager: Inject<Mutex<BackupManager>>,
+    ) -> laravel::Result<u8> {
+        execute(
+            manager,
+            console,
+            BackupCommand::Monitor {
+                common: self.common,
+            },
+        )
+        .await
+    }
+}
+
+#[derive(clap::Parser)]
+#[command(
+    name = "backup:list",
+    about = "List backup destinations and their health"
+)]
+struct List {
+    #[command(flatten)]
+    common: CommonOptions,
+}
+#[laravel::console::command]
+impl List {
+    async fn handle(
+        self,
+        console: &mut Console,
+        manager: Inject<Mutex<BackupManager>>,
+    ) -> laravel::Result<u8> {
+        execute(
+            manager,
+            console,
+            BackupCommand::List {
+                common: self.common,
+            },
+        )
+        .await
+    }
+}
+
+async fn execute(
+    manager: Inject<Mutex<BackupManager>>,
+    console: &mut Console,
+    command: BackupCommand,
+) -> laravel::Result<u8> {
+    let (code, output) = manager
+        .lock()
+        .await
+        .execute(&command, chrono::Utc::now())
+        .await?;
+    console.line(output);
+    Ok(code)
 }

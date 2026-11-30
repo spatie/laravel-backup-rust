@@ -84,7 +84,7 @@ impl BackupDestinationStatus {
         self.failure_messages.is_empty()
     }
 }
-pub fn statuses(
+pub async fn statuses(
     config: &Config,
     storage: &Storage,
     checks: &HealthChecks,
@@ -102,14 +102,17 @@ pub fn statuses(
                 backups: BackupCollection::default(),
                 failure_messages: Vec::new(),
             };
-            match destination.backups(
-                storage,
-                config
-                    .backup
-                    .timezone
-                    .parse()
-                    .map_err(|_| crate::invalid("invalid timezone"))?,
-            ) {
+            match destination
+                .backups(
+                    storage,
+                    config
+                        .backup
+                        .timezone
+                        .parse()
+                        .map_err(|_| crate::invalid("invalid timezone"))?,
+                )
+                .await
+            {
                 Ok(backups) => {
                     status.backups = backups;
                     for (name, threshold) in &monitor.health_checks {
@@ -138,16 +141,16 @@ pub fn statuses(
     statuses.sort_by(|a, b| (&a.backup_name, &a.disk_name).cmp(&(&b.backup_name, &b.disk_name)));
     Ok(statuses)
 }
-pub fn monitor(
+pub async fn monitor(
     config: &Config,
     storage: &Storage,
     checks: &HealthChecks,
     lifecycle: &dyn Lifecycle,
     now: DateTime<Utc>,
 ) -> Result<Vec<BackupDestinationStatus>> {
-    let statuses = statuses(config, storage, checks, now)?;
+    let statuses = statuses(config, storage, checks, now).await?;
     for status in &statuses {
-        lifecycle.event(if status.is_healthy() { "HealthyBackupWasFound" } else { "UnhealthyBackupWasFound" }, json!({"disk_name": status.disk_name, "backup_name": status.backup_name, "failure_messages": status.failure_messages, "backup_summary": status.backups.summary()}))?;
+        lifecycle.event(if status.is_healthy() { "HealthyBackupWasFound" } else { "UnhealthyBackupWasFound" }, json!({"disk_name": status.disk_name, "backup_name": status.backup_name, "failure_messages": status.failure_messages, "backup_summary": status.backups.summary()})).await?;
     }
     Ok(statuses)
 }

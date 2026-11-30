@@ -16,15 +16,16 @@ use std::{
 use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 /// Mutable lifecycle hooks supplement the framework's observational event bus.
+#[async_trait::async_trait]
 pub trait Lifecycle: Send + Sync {
     fn with_config(&self, _config: &Config) -> Option<std::sync::Arc<dyn Lifecycle>> {
         None
     }
-    fn event(&self, _name: &str, _payload: Value) -> Result<()> {
+    async fn event(&self, _name: &str, _payload: Value) -> Result<()> {
         Ok(())
     }
-    fn event_without_notifications(&self, name: &str, payload: Value) -> Result<()> {
-        self.event(name, payload)
+    async fn event_without_notifications(&self, name: &str, payload: Value) -> Result<()> {
+        self.event(name, payload).await
     }
     fn dumping_database(
         &self,
@@ -40,6 +41,7 @@ pub trait Lifecycle: Send + Sync {
         Ok(())
     }
 }
+#[async_trait::async_trait]
 impl Lifecycle for () {}
 
 #[derive(Clone, Debug, Default)]
@@ -226,7 +228,7 @@ pub struct BackupJob<'a> {
     pub dumpers: &'a crate::database::DbDumperFactory,
 }
 impl BackupJob<'_> {
-    pub fn run(&mut self, now: DateTime<Utc>) -> Result<BackupReport> {
+    pub async fn run(&mut self, now: DateTime<Utc>) -> Result<BackupReport> {
         self.config.validate()?;
         if self.options.only_db && self.options.only_files {
             return Err(invalid("cannot use only-db and only-files together"));
@@ -308,14 +310,18 @@ impl BackupJob<'_> {
         logical_path(backup_name)?;
         let mut manifest = Manifest::default();
         if !self.options.only_files {
-            manifest.add_files(self.dumpers.dump(
-                &self.config.backup,
-                &self.options.db_name,
-                temporary.path(),
-                now,
-                timeout,
-                self.lifecycle,
-            )?);
+            manifest.add_files(
+                self.dumpers
+                    .dump(
+                        &self.config.backup,
+                        &self.options.db_name,
+                        temporary.path(),
+                        now,
+                        timeout,
+                        self.lifecycle,
+                    )
+                    .await?,
+            );
         }
         if !self.options.only_db {
             let mut selection = FileSelection {
@@ -333,7 +339,8 @@ impl BackupJob<'_> {
         }
         self.lifecycle.manifest_was_created(&mut manifest)?;
         self.lifecycle
-            .event("BackupManifestWasCreated", json!({"files": manifest.files}))?;
+            .event("BackupManifestWasCreated", json!({"files": manifest.files}))
+            .await?;
         if manifest.files.is_empty() {
             return Err(invalid("there are no files to be backed up"));
         }
@@ -443,7 +450,8 @@ impl BackupJob<'_> {
         zip.finish()?.sync_all()?;
         self.lifecycle.zip_was_created(&path)?;
         self.lifecycle
-            .event("BackupZipWasCreated", json!({"path": path}))?;
+            .event("BackupZipWasCreated", json!({"path": path}))
+            .await?;
         if self.config.backup.verify_backup {
             verify_archive(&path, names.len(), self.config.backup.password.as_deref())?;
         }
@@ -457,13 +465,13 @@ impl BackupJob<'_> {
         for disk in disks {
             check_timeout()?;
             let destination = BackupDestination::create(&disk, backup_name)?;
-            match destination.write(self.storage, &path) {
+            match destination.write(self.storage, &path).await {
                 Ok(()) => {
                     check_timeout()?;
                     self.lifecycle.event(
                         "BackupWasSuccessful",
-                        json!({"disk_name": disk, "backup_name": backup_name, "backup_summary": destination.summary(self.storage, timezone)}),
-                    )?;
+                        json!({"disk_name": disk, "backup_name": backup_name, "backup_summary": destination.summary(self.storage, timezone).await}),
+                    ).await?;
                     report.successful_disks.push(disk);
                 }
                 Err(error) => {
@@ -474,7 +482,7 @@ impl BackupJob<'_> {
                             source: Box::new(error),
                         });
                     }
-                    self.lifecycle.event("BackupHasFailed", json!({"disk_name": disk, "backup_name": backup_name, "error": error.to_string(), "backup_summary": destination.summary(self.storage, timezone)}))?;
+                    self.lifecycle.event("BackupHasFailed", json!({"disk_name": disk, "backup_name": backup_name, "error": error.to_string(), "backup_summary": destination.summary(self.storage, timezone).await})).await?;
                     report.failures.push((disk, error.to_string()));
                 }
             }

@@ -85,18 +85,22 @@ Using the collection, you can easily manually delete the oldest backup:
 
 ```rust
 # use spatie_backup::{BackupCollection, Backup};
-# use spatie_laravel_contracts::Disk;
-# use spatie_laravel_standin::filesystem::LocalDisk;
+# use laravel::config::filesystems::LocalDisk;
+# let app = laravel::Application::configure().replace_env(laravel::config::Env::default()).create();
+# let runtime = tokio::runtime::Runtime::new()?;
+# runtime.block_on(app.scope(async || -> spatie_backup::Result<()> {
 # let root = tempfile::tempdir()?;
-# let mut disk = LocalDisk::new(root.path(), None)?;
-# disk.put("app/old.zip", b"old backup")?;
+# let disk = laravel::storage::build(LocalDisk::new(root.path()))?;
+# disk.put("app/old.zip", "old backup").await?;
 # let backups = BackupCollection(vec![Backup { path: "app/old.zip".into(), date: chrono::Utc::now(), size_in_bytes: 10 }]);
 // Retrieve an instance of Backup.
-let backup = backups.oldest().ok_or("There are no backups")?;
+let backup = backups.oldest().expect("the inventory is not empty");
 
 // Bye bye backup
-backup.delete(&mut disk)?;
+backup.delete(&disk).await?;
 # assert!(!root.path().join("app/old.zip").exists());
+# Ok(())
+# }))?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 

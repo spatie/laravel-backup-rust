@@ -1,11 +1,12 @@
 use chrono::{DateTime, TimeZone, Utc};
+use laravel::config::filesystems::LocalDisk;
 use spatie_backup::{
     Backup, BackupCollection, BackupDestination, Config, Storage,
     cleanup::{CleanupStrategy, DefaultStrategy, clean},
     config::StrategyConfig,
     monitor::{HealthCheck, MaximumAgeInDays, MaximumStorageInMegabytes, default_checks, statuses},
 };
-use spatie_laravel_standin::filesystem::LocalDisk;
+mod common;
 
 fn date(value: &str) -> DateTime<Utc> {
     value.parse().unwrap()
@@ -152,11 +153,11 @@ fn age_and_size_checks_disagree_at_their_exact_boundaries() {
             .is_err()
     );
 }
-#[test]
-fn inventory_cleanup_and_reachability_are_observable_through_disk_contracts() {
+#[laravel::test(app = common::app)]
+async fn inventory_cleanup_and_reachability_are_observable_through_real_disks() {
     let root = tempfile::tempdir().unwrap();
     let mut storage = Storage::default();
-    storage.add("local", LocalDisk::new(root.path(), None).unwrap());
+    storage.add("local", LocalDisk::new(root.path())).unwrap();
     for key in [
         "app/2020-01-01-00-00-00.zip",
         "app/2026-11-23-10-00-00.zip",
@@ -164,14 +165,19 @@ fn inventory_cleanup_and_reachability_are_observable_through_disk_contracts() {
         "application/2020-01-01-00-00-00.zip",
         "app/not-a-backup.txt",
     ] {
-        storage.disk_mut("local").unwrap().put(key, b"zip").unwrap();
+        storage
+            .disk("local")
+            .unwrap()
+            .put(key, "zip")
+            .await
+            .unwrap();
     }
     let mut config = Config::default();
     config.backup.name = "app".into();
     config.backup.destination.disks = vec!["local".into()];
     config.monitor_backups[0].name = "app".into();
     let destination = BackupDestination::create("local", "app").unwrap();
-    let inventory = destination.backups(&storage, chrono_tz::UTC).unwrap();
+    let inventory = destination.backups(&storage, chrono_tz::UTC).await.unwrap();
     assert_eq!(inventory.count(), 2);
     assert_eq!(
         inventory.newest().unwrap().date,
@@ -184,6 +190,7 @@ fn inventory_cleanup_and_reachability_are_observable_through_disk_contracts() {
         &(),
         date("2026-11-23T12:00:00Z"),
     )
+    .await
     .unwrap();
     assert_eq!(removed, ["app/2020-01-01-00-00-00.zip"]);
     assert!(
@@ -191,6 +198,7 @@ fn inventory_cleanup_and_reachability_are_observable_through_disk_contracts() {
             .disk("local")
             .unwrap()
             .get("app/nested/2020-01-01-00-00-00.zip")
+            .await
             .is_ok()
     );
     assert!(
@@ -198,6 +206,7 @@ fn inventory_cleanup_and_reachability_are_observable_through_disk_contracts() {
             .disk("local")
             .unwrap()
             .get("application/2020-01-01-00-00-00.zip")
+            .await
             .is_ok()
     );
     assert!(
@@ -205,6 +214,7 @@ fn inventory_cleanup_and_reachability_are_observable_through_disk_contracts() {
             .disk("local")
             .unwrap()
             .get("app/not-a-backup.txt")
+            .await
             .is_ok()
     );
     let status = statuses(
@@ -213,6 +223,7 @@ fn inventory_cleanup_and_reachability_are_observable_through_disk_contracts() {
         &default_checks(),
         date("2026-11-23T12:00:00Z"),
     )
+    .await
     .unwrap();
     assert!(status[0].is_healthy());
     config.monitor_backups[0].disks = vec!["unreachable".into()];
@@ -222,6 +233,7 @@ fn inventory_cleanup_and_reachability_are_observable_through_disk_contracts() {
         &default_checks(),
         date("2026-11-23T12:00:00Z"),
     )
+    .await
     .unwrap();
     assert!(!status[0].reachable);
     assert_eq!(status[0].failure_messages.len(), 1);
@@ -234,6 +246,7 @@ fn inventory_cleanup_and_reachability_are_observable_through_disk_contracts() {
             &default_checks(),
             date("2026-11-23T12:00:00Z")
         )
+        .await
         .unwrap()
         .is_empty()
     );

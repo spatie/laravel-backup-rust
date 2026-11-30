@@ -3,18 +3,10 @@ title: Requirements
 weight: 3
 ---
 
-This backup package requires **Rust 1.89 or higher** and uses the Rust 2024 edition. Linux, macOS and Windows are supported by the CI configuration.
+Rust 1.99+, edition 2024, and a C compiler for SQLite. The package integrates with `laravel-rust` 0.1.0. The repository and these guides remain private and unpublished.
 
-The package needs free disk space where it can create backups. Ensure that you have **at least** as much free space as the total size of the files you want to backup.
+Install the native dump tools for your databases: `sqlite3` for SQLite, `mysqldump` for MySQL, `mariadb-dump` for MariaDB, `pg_dump` for PostgreSQL, or `mongodump` for a custom MongoDB dumper connection. The framework itself supports SQLite, MySQL/MariaDB and PostgreSQL, not MongoDB. Install `gzip`/`bzip2` when using those dump compressors. Allow enough temporary disk space for dumps and the ZIP.
 
-Make sure `mysqldump` is installed on your system if you want to backup MySQL databases.
+Local disks are enabled by default. Enable the package's `s3` feature for Laravel's S3 disk. Azure/GCS disks are not supplied by the framework. Mail uses Laravel's log, Resend or optional SES transport; SMTP is not available. Additional notification channels use application event listeners.
 
-Make sure `mariadb-dump` is installed on your system if you want to backup MariaDB databases.
-
-Make sure `pg_dump` is installed on your system if you want to backup PostgreSQL databases.
-
-Make sure `sqlite3` is installed on your system if you want to backup SQLite databases.
-
-Make sure `mongodump` is installed on your system if you want to backup Mongo databases.
-
-The Slack, Discord and generic webhook channels are included. Mail requires a configured SMTP transport. Cloud disks use the credentials supported by their provider's environment configuration.
+The real-framework CI suite targets Linux, macOS and Windows, with a separate Rust 1.99 MSRV job on Linux. Local validation on Linux does not establish macOS/Windows compatibility or live cloud/server delivery.

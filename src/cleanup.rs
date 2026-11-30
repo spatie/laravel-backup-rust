@@ -98,7 +98,7 @@ impl CleanupStrategy for DefaultStrategy {
             .collect())
     }
 }
-pub fn clean(
+pub async fn clean(
     config: &Config,
     storage: &mut Storage,
     strategy: &dyn CleanupStrategy,
@@ -109,15 +109,17 @@ pub fn clean(
     let mut removed = Vec::new();
     for disk in &config.backup.destination.disks {
         let destination = BackupDestination::create(disk, &config.backup.name)?;
-        let result = (|| {
-            let backups = destination.backups(
-                storage,
-                config
-                    .backup
-                    .timezone
-                    .parse()
-                    .map_err(|_| invalid("invalid timezone"))?,
-            )?;
+        let result = async {
+            let backups = destination
+                .backups(
+                    storage,
+                    config
+                        .backup
+                        .timezone
+                        .parse()
+                        .map_err(|_| invalid("invalid timezone"))?,
+                )
+                .await?;
             let inventory: HashSet<_> = backups.0.iter().skip(1).map(|b| &b.path).collect();
             let deletions = strategy.deletions(
                 &backups,
@@ -134,11 +136,12 @@ pub fn clean(
                 ));
             }
             for path in deletions {
-                storage.disk_mut(disk)?.delete(&path)?;
+                storage.disk(disk)?.delete(&path).await?;
                 removed.push(path);
             }
             Ok(())
-        })();
+        }
+        .await;
         let event = if result.is_ok() {
             "CleanupWasSuccessful"
         } else {
@@ -149,7 +152,7 @@ pub fn clean(
             .timezone
             .parse()
             .map_err(|_| invalid("invalid timezone"))?;
-        let notification = lifecycle.event(event, json!({"disk_name": disk, "backup_name": config.backup.name, "error": result.as_ref().err().map(ToString::to_string), "backup_summary": destination.summary(storage, timezone)}));
+        let notification = lifecycle.event(event, json!({"disk_name": disk, "backup_name": config.backup.name, "error": result.as_ref().err().map(ToString::to_string), "backup_summary": destination.summary(storage, timezone).await})).await;
         match (result, notification) {
             (Err(operation), Err(notification)) => {
                 return Err(crate::Error::Notification {

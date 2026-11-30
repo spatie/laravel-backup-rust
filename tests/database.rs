@@ -1,7 +1,7 @@
+use laravel::config::{database::ConnectionConfig, filesystems::LocalDisk};
 use spatie_backup::{
     BackupJob, Config, RunOptions, Storage, config::DumpFilenameBase, database::DbDumperFactory,
 };
-use spatie_laravel_standin::filesystem::LocalDisk;
 use std::{
     fs,
     io::{Read, Write},
@@ -87,15 +87,26 @@ fn connection_urls_read_replicas_custom_drivers_and_dump_options_use_the_externa
     );
     assert!(factory.create_from_connection("bad").is_err());
 }
-#[test]
-#[ignore = "requires the sqlite3 executable; run with --ignored"]
-fn database_dump_is_filtered_compressed_archived_and_restorable() {
+#[tokio::test]
+async fn database_dump_is_filtered_compressed_archived_and_restorable() {
     let root = tempfile::tempdir().unwrap();
-    let source = root.path().join("source.sqlite");
-    sqlite(
-        &source,
-        "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO users VALUES(3,'Alice'),(8,'literal; quote '' data'); CREATE TABLE secrets(value TEXT); INSERT INTO secrets VALUES('excluded'); CREATE TABLE sqlitex_data(value TEXT); INSERT INTO sqlitex_data VALUES('keep this table');",
-    );
+    let base = root.path().to_owned();
+    let app = laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_config(move |config, _| {
+            config.app.base_path = base;
+            config.database.default = "sqlite".into();
+            config.database.add_connection(
+                "sqlite",
+                ConnectionConfig::new("sqlite://source.sqlite?mode=rwc"),
+            );
+        })
+        .create();
+    app.scope(async || {
+    let connection = laravel::db::connection_for::<laravel::db::sqlx::Sqlite>("sqlite").unwrap();
+    let pool = connection.native_pool().await.unwrap();
+    laravel::db::sqlx::raw_sql("CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO users VALUES(3,'Alice'),(8,'literal; quote '' data'); CREATE TABLE secrets(value TEXT); INSERT INTO secrets VALUES('excluded'); CREATE TABLE sqlitex_data(value TEXT); INSERT INTO sqlitex_data VALUES('keep this table');")
+        .execute(&pool).await.unwrap();
     for compressor in [None, Some("gzip"), Some("bzip2")] {
         let mut config = Config::default();
         config.backup.source.databases = vec!["sqlite".into()];
@@ -106,13 +117,13 @@ fn database_dump_is_filtered_compressed_archived_and_restorable() {
         config.backup.database_dump_file_timestamp_format = Some("%Y-%m-%d".into());
         config.backup.verify_backup = true;
         config.backup.password = Some("restore secret".into());
-        let mut factory = DbDumperFactory::default();
-        factory.connections.insert("sqlite".into(), serde_json::json!({"driver": "sqlite", "database": source, "dump": {"exclude_tables": ["secrets"]}}));
+        let mut factory = DbDumperFactory::from_framework().unwrap();
+        factory.connections.get_mut("sqlite").unwrap()["dump"] = serde_json::json!({"exclude_tables": ["secrets"]});
         let mut storage = Storage::default();
         storage.add(
             "local",
-            LocalDisk::new(root.path().join("disk"), None).unwrap(),
-        );
+            LocalDisk::new(root.path().join("disk")),
+        ).unwrap();
         let now = "2026-11-23T12:00:00Z".parse().unwrap();
         let report = BackupJob {
             config: &config,
@@ -125,11 +136,13 @@ fn database_dump_is_filtered_compressed_archived_and_restorable() {
             dumpers: &factory,
         }
         .run(now)
+        .await
         .unwrap();
         let bytes = storage
             .disk("local")
             .unwrap()
             .get(&format!("laravel-backup/{}", report.filename))
+            .await
             .unwrap();
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
         assert_eq!(zip.len(), 1);
@@ -176,5 +189,118 @@ fn database_dump_is_filtered_compressed_archived_and_restorable() {
             ),
             "0\n"
         );
+    }
+    pool.close().await;
+    }).await;
+}
+
+#[tokio::test]
+async fn framework_connection_options_preserve_sqlite_paths_readers_writers_and_mariadb() {
+    use laravel::config::database::Endpoint;
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().to_owned();
+    let app = laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_config(move |config, _| {
+            config.app.base_path = base;
+            config.database.add_connection(
+                "typed",
+                ConnectionConfig::sqlite(
+                    laravel::db::sqlx::sqlite::SqliteConnectOptions::new().filename("typed.sqlite"),
+                ),
+            );
+            config
+                .database
+                .add_connection("memory", ConnectionConfig::new("sqlite::memory:"));
+            config.database.add_connection(
+                "reader",
+                ConnectionConfig::new("postgres://user@primary:5432/app")
+                    .read(Endpoint::hosts(["reader:5433", "other:5434"]))
+                    .write(Endpoint::new("postgres://writer@writer-host/other")),
+            );
+            config.database.add_connection(
+                "writer",
+                ConnectionConfig::new("postgres://user@primary/app")
+                    .write(Endpoint::new("postgres://writer@writer-host/other")),
+            );
+            #[cfg(feature = "database-mysql")]
+            config.database.add_connection(
+                "mariadb",
+                ConnectionConfig::mariadb(
+                    laravel::db::sqlx::mysql::MySqlConnectOptions::new()
+                        .host("maria-host")
+                        .database("maria-db")
+                        .username("user"),
+                ),
+            );
+        })
+        .create();
+    app.scope(async || {
+        let factory = DbDumperFactory::from_framework().unwrap();
+        assert_eq!(
+            factory
+                .create_from_connection("typed")
+                .unwrap()
+                .get_db_name(),
+            root.path().join("typed.sqlite").to_str().unwrap()
+        );
+        assert!(
+            factory
+                .create_from_connection("memory")
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("file-backed SQLite")
+        );
+        let reader = factory.create_from_connection("reader").unwrap();
+        assert_eq!(reader.get_host(), "reader");
+        assert_eq!(reader.get_db_name(), "app");
+        assert!(
+            reader
+                .get_dump_command()
+                .unwrap()
+                .args()
+                .iter()
+                .any(|arg| arg == "5433")
+        );
+        let writer = factory.create_from_connection("writer").unwrap();
+        assert_eq!(writer.get_host(), "writer-host");
+        assert_eq!(writer.get_db_name(), "other");
+        #[cfg(feature = "database-mysql")]
+        assert_eq!(
+            factory
+                .create_from_connection("mariadb")
+                .unwrap()
+                .database(),
+            spatie_db_dumper::Database::MariaDb
+        );
+    })
+    .await;
+
+    for source in [
+        ConnectionConfig::new("sqlite://relative.sqlite"),
+        ConnectionConfig::sqlite(
+            laravel::db::sqlx::sqlite::SqliteConnectOptions::new().filename("relative.sqlite"),
+        ),
+    ] {
+        let app = laravel::Application::configure()
+            .replace_env(laravel::config::Env::default())
+            .with_config(move |config, _| {
+                config.database.add_connection(
+                    "invalid-sqlite-reader",
+                    source.read(Endpoint::hosts(["some-host"])),
+                );
+            })
+            .create();
+        app.scope(async || {
+            assert!(
+                DbDumperFactory::from_framework()
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("SQLite does not support host overrides")
+            );
+        })
+        .await;
     }
 }

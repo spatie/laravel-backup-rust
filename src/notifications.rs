@@ -3,13 +3,57 @@ use crate::{
     backup::{Lifecycle, Manifest},
     invalid,
 };
+use laravel::notification::{Mail, ReceivesMail, ToMail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use spatie_laravel_contracts::{
-    Event, Events,
-    notifications::{Notification, NotificationChannel, NotificationLevel},
-};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
+
+/// A backup lifecycle event, dispatched by Laravel's typed event dispatcher.
+#[derive(Clone, Debug)]
+pub struct Event {
+    pub name: String,
+    pub payload: Value,
+}
+
+#[derive(Clone, Debug)]
+pub enum NotificationLevel {
+    Success,
+    Error,
+}
+
+/// The package's message content, delivered by Laravel's notification system.
+#[derive(Clone, Debug)]
+pub struct Notification {
+    pub subject: String,
+    pub title: String,
+    pub body: String,
+    pub level: NotificationLevel,
+    pub fields: Vec<(String, String)>,
+    pub data: Value,
+}
+
+pub struct Recipient(pub String);
+impl ReceivesMail for Recipient {
+    fn mail_address(&self) -> Option<laravel::mail::Address> {
+        Some(laravel::mail::Address::new(&self.0))
+    }
+}
+impl laravel::notification::Notification<Recipient> for Notification {
+    type Channels = Mail;
+}
+impl ToMail<Recipient> for Notification {
+    fn mail(&self, _: &Recipient) -> laravel::Result<impl laravel::mail::Mailable> {
+        let fields = self
+            .fields
+            .iter()
+            .map(|(key, value)| format!("{key}: {value}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(laravel::mail::Message::new()
+            .subject(&self.subject)
+            .text(format!("{}\n\n{}\n\n{fields}", self.title, self.body)))
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -33,24 +77,10 @@ impl Default for NotificationsConfig {
             .into_iter()
             .map(|event| (event.into(), vec!["mail".into()]))
             .collect(),
-            routes: BTreeMap::from([(
-                "mail".into(),
-                json!({"to": "your@example.com", "from": "Example <hello@example.com>"}),
-            )]),
+            routes: BTreeMap::from([("mail".into(), json!({"to": "your@example.com"}))]),
             locale: "en".into(),
             application_name: "Laravel (production)".into(),
         }
-    }
-}
-pub trait Notifiable: Send + Sync {
-    fn route_notification_for(&self, channel: &str, event: &Event) -> Result<Value>;
-}
-impl Notifiable for NotificationsConfig {
-    fn route_notification_for(&self, channel: &str, _event: &Event) -> Result<Value> {
-        self.routes
-            .get(channel)
-            .cloned()
-            .ok_or_else(|| invalid(format!("notification route `{channel}` is not configured")))
     }
 }
 pub trait NotificationFactory: Send + Sync {
@@ -219,26 +249,20 @@ pub fn translate(locale: &str, key: &str, replacements: &BTreeMap<&str, &str>) -
 #[derive(Clone)]
 pub struct EventHandler {
     pub config: NotificationsConfig,
-    pub channels: BTreeMap<String, Arc<dyn NotificationChannel>>,
-    pub notifiable: Option<Arc<dyn Notifiable>>,
     pub notifications: BTreeMap<String, Arc<dyn NotificationFactory>>,
-    pub events: Option<Arc<dyn Events + Send + Sync>>,
     pub hooks: Arc<dyn Lifecycle>,
     pub disabled: bool,
 }
 impl EventHandler {
     pub fn new(config: NotificationsConfig) -> Self {
         Self {
-            notifiable: None,
             config,
-            channels: BTreeMap::new(),
             notifications: BTreeMap::new(),
-            events: None,
             hooks: Arc::new(()),
             disabled: false,
         }
     }
-    pub fn notify(&self, event: &Event) -> Result<()> {
+    pub async fn notify(&self, event: &Event) -> Result<()> {
         if self.disabled {
             return Ok(());
         }
@@ -254,26 +278,42 @@ impl EventHandler {
                 |factory| factory.make(event),
             )?;
             for channel in channels {
-                self.channels
+                if channel != "mail" {
+                    return Err(invalid(format!(
+                        "unsupported backup notification channel `{channel}`; use Laravel listeners for custom notifications"
+                    )));
+                }
+                let route = self
+                    .config
+                    .routes
                     .get(channel)
-                    .ok_or_else(|| {
-                        invalid(format!(
-                            "notification channel `{channel}` is not registered"
-                        ))
-                    })?
-                    .send(
-                        &self
-                            .notifiable
-                            .as_deref()
-                            .unwrap_or(&self.config)
-                            .route_notification_for(channel, event)?,
-                        &notification,
-                    )?;
+                    .ok_or_else(|| invalid("mail notification route is not configured"))?;
+                let recipients: Vec<String> = match &route["to"] {
+                    Value::String(address) => vec![address.clone()],
+                    Value::Array(addresses) => addresses
+                        .iter()
+                        .map(|address| {
+                            address
+                                .as_str()
+                                .map(str::to_owned)
+                                .ok_or_else(|| invalid("mail recipients must be strings"))
+                        })
+                        .collect::<Result<_>>()?,
+                    _ => return Err(invalid("mail route requires `to`")),
+                };
+                if recipients.is_empty() {
+                    return Err(invalid("mail recipients must not be empty"));
+                }
+                let recipients: Vec<_> = recipients.into_iter().map(Recipient).collect();
+                laravel::notification::to(&recipients)
+                    .send(notification.clone())
+                    .await?;
             }
         }
         Ok(())
     }
 }
+#[async_trait::async_trait]
 impl Lifecycle for EventHandler {
     fn with_config(&self, config: &crate::Config) -> Option<Arc<dyn Lifecycle>> {
         let mut handler = self.clone();
@@ -287,22 +327,24 @@ impl Lifecycle for EventHandler {
     ) -> Result<()> {
         self.hooks.dumping_database(connection, dumper)
     }
-    fn event(&self, name: &str, payload: Value) -> Result<()> {
-        self.event_without_notifications(name, payload.clone())?;
+    async fn event(&self, name: &str, payload: Value) -> Result<()> {
+        self.event_without_notifications(name, payload.clone())
+            .await?;
         self.notify(&Event {
             name: name.into(),
             payload,
         })
+        .await
     }
-    fn event_without_notifications(&self, name: &str, payload: Value) -> Result<()> {
+    async fn event_without_notifications(&self, name: &str, payload: Value) -> Result<()> {
         let event = Event {
             name: name.into(),
             payload,
         };
-        if let Some(events) = &self.events {
-            events.dispatch(&event)?;
-        }
-        self.hooks.event_without_notifications(name, event.payload)
+        laravel::event::dispatch(event.clone()).await?;
+        self.hooks
+            .event_without_notifications(name, event.payload)
+            .await
     }
     fn manifest_was_created(&self, manifest: &mut Manifest) -> Result<()> {
         self.hooks.manifest_was_created(manifest)

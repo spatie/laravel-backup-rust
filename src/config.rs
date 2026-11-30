@@ -9,7 +9,6 @@ pub struct Config {
     pub notifications: crate::notifications::NotificationsConfig,
     pub monitor_backups: Vec<MonitoredBackupConfig>,
     pub cleanup: CleanupConfig,
-    pub log_channel: Option<String>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -18,7 +17,6 @@ impl Default for Config {
             notifications: crate::notifications::NotificationsConfig::default(),
             monitor_backups: vec![MonitoredBackupConfig::default()],
             cleanup: CleanupConfig::default(),
-            log_channel: None,
         }
     }
 }
@@ -88,7 +86,7 @@ impl Default for SourceConfig {
     fn default() -> Self {
         Self {
             files: SourceFilesConfig::default(),
-            databases: vec!["mysql".into()],
+            databases: vec!["postgres".into()],
         }
     }
 }

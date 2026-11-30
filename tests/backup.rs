@@ -1,11 +1,13 @@
 use chrono::{TimeZone, Utc};
+use futures_util::TryStreamExt;
+use laravel::config::filesystems::LocalDisk;
 use spatie_backup::{
     BackupJob, Config, Lifecycle, Manifest, Result, RunOptions, Storage,
     config::{Compression, Encryption},
     database::DbDumperFactory,
 };
-use spatie_laravel_standin::{cloud::CloudDisk, filesystem::LocalDisk};
 use std::{fs, io::Read, path::Path, sync::Arc};
+mod common;
 
 fn fixture() -> (tempfile::TempDir, Config, Storage) {
     let root = tempfile::tempdir().unwrap();
@@ -36,17 +38,15 @@ fn fixture() -> (tempfile::TempDir, Config, Storage) {
     config.backup.temporary_directory = source.join("temp");
     config.backup.verify_backup = true;
     let mut storage = Storage::default();
-    storage.add(
-        "local",
-        LocalDisk::new(source.join("backups"), None).unwrap(),
-    );
-    storage.add(
-        "cloud",
-        CloudDisk::new(Arc::new(object_store::memory::InMemory::new()), None).unwrap(),
-    );
+    storage
+        .add("local", LocalDisk::new(source.join("backups")))
+        .unwrap();
+    storage
+        .add("secondary", LocalDisk::new(root.path().join("secondary")))
+        .unwrap();
     (root, config, storage)
 }
-fn run(
+async fn run(
     config: &Config,
     storage: &mut Storage,
     options: RunOptions,
@@ -60,9 +60,10 @@ fn run(
         dumpers: &DbDumperFactory::default(),
     }
     .run(Utc.with_ymd_and_hms(2026, 11, 23, 14, 5, 6).unwrap())
+    .await
 }
-#[test]
-fn encrypted_archives_round_trip_on_local_and_cloud_and_exclude_their_own_output() {
+#[laravel::test(app = common::app)]
+async fn encrypted_archives_round_trip_on_two_real_disks_and_exclude_their_own_output() {
     for encryption in [
         Encryption::None,
         Encryption::Aes128,
@@ -80,14 +81,19 @@ fn encrypted_archives_round_trip_on_local_and_cloud_and_exclude_their_own_output
             config.backup.password = Some("correct horse battery staple".into());
             config.backup.encryption = encryption;
             config.backup.destination.compression_method = compression;
-            config.backup.destination.disks.push("cloud".into());
-            let report = run(&config, &mut storage, RunOptions::default(), &()).unwrap();
-            assert_eq!(report.successful_disks, ["local", "cloud"]);
+            config.backup.destination.disks.push("secondary".into());
+            let report = run(&config, &mut storage, RunOptions::default(), &())
+                .await
+                .unwrap();
+            assert_eq!(report.successful_disks, ["local", "secondary"]);
             let key = format!("laravel-backup/{}", report.filename);
-            let bytes = storage.disk("local").unwrap().get(&key).unwrap();
-            assert_eq!(bytes, storage.disk("cloud").unwrap().get(&key).unwrap());
+            let bytes = storage.disk("local").unwrap().get(&key).await.unwrap();
+            assert_eq!(
+                bytes,
+                storage.disk("secondary").unwrap().get(&key).await.unwrap()
+            );
             let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-            assert_eq!(zip.len(), 4);
+            assert_eq!(zip.len(), 3);
             let entry = zip
                 .by_name_decrypt("hello.txt", b"correct horse battery staple")
                 .unwrap();
@@ -127,14 +133,15 @@ fn encrypted_archives_round_trip_on_local_and_cloud_and_exclude_their_own_output
     }
 }
 struct AddFile(std::path::PathBuf);
+#[async_trait::async_trait]
 impl Lifecycle for AddFile {
     fn manifest_was_created(&self, manifest: &mut Manifest) -> Result<()> {
         manifest.add_files([self.0.clone()]);
         Ok(())
     }
 }
-#[test]
-fn manifest_hook_and_runtime_filters_change_archive_contents() {
+#[laravel::test(app = common::app)]
+async fn manifest_hook_and_runtime_filters_change_archive_contents() {
     let (root, mut config, mut storage) = fixture();
     let extra = root.path().join("extra.txt");
     fs::write(&extra, "extra").unwrap();
@@ -143,7 +150,7 @@ fn manifest_hook_and_runtime_filters_change_archive_contents() {
         only_files: true,
         filename: Some("my-backup.zip".into()),
         filename_suffix: Some("extra".into()),
-        only_to_disk: Some("cloud".into()),
+        only_to_disk: Some("secondary".into()),
         destination_path: Some("custom/path".into()),
         exclude: vec![
             config.backup.source.files.include[0]
@@ -154,14 +161,17 @@ fn manifest_hook_and_runtime_filters_change_archive_contents() {
         ],
         ..Default::default()
     };
-    config.backup.destination.disks.push("cloud".into());
-    let report = run(&config, &mut storage, options, &AddFile(extra)).unwrap();
+    config.backup.destination.disks.push("secondary".into());
+    let report = run(&config, &mut storage, options, &AddFile(extra))
+        .await
+        .unwrap();
     assert_eq!(report.filename, "prefix-my-backup-extra.zip");
-    assert_eq!(report.successful_disks, ["cloud"]);
+    assert_eq!(report.successful_disks, ["secondary"]);
     let bytes = storage
-        .disk("cloud")
+        .disk("secondary")
         .unwrap()
         .get("custom/path/prefix-my-backup-extra.zip")
+        .await
         .unwrap();
     let zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     assert!(
@@ -175,18 +185,25 @@ fn manifest_hook_and_runtime_filters_change_archive_contents() {
             .any(|name| name == ".env")
     );
 }
-#[test]
-fn destination_failures_are_reported_and_cannot_succeed_if_every_disk_fails() {
+#[laravel::test(app = common::app)]
+async fn destination_failures_are_reported_and_cannot_succeed_if_every_disk_fails() {
     let (_root, mut config, mut storage) = fixture();
-    config.backup.destination.disks = vec!["missing".into(), "cloud".into()];
-    assert!(run(&config, &mut storage, RunOptions::default(), &()).is_err());
+    config.backup.destination.disks = vec!["missing".into(), "secondary".into()];
+    assert!(
+        run(&config, &mut storage, RunOptions::default(), &())
+            .await
+            .is_err()
+    );
     config.backup.destination.continue_on_failure = true;
-    let report = run(&config, &mut storage, RunOptions::default(), &()).unwrap();
-    assert_eq!(report.successful_disks, ["cloud"]);
+    let report = run(&config, &mut storage, RunOptions::default(), &())
+        .await
+        .unwrap();
+    assert_eq!(report.successful_disks, ["secondary"]);
     assert_eq!(report.failures[0].0, "missing");
     config.backup.destination.disks = vec!["missing".into()];
     assert!(
         run(&config, &mut storage, RunOptions::default(), &())
+            .await
             .unwrap_err()
             .to_string()
             .contains("all destinations")
@@ -198,8 +215,8 @@ fn destination_failures_are_reported_and_cannot_succeed_if_every_disk_fails() {
         0
     );
 }
-#[test]
-fn unsafe_options_empty_sources_missing_sources_and_timeouts_fail_without_publishing() {
+#[laravel::test(app = common::app)]
+async fn unsafe_options_empty_sources_missing_sources_and_timeouts_fail_without_publishing() {
     let (_root, mut config, mut storage) = fixture();
     for options in [
         RunOptions {
@@ -220,29 +237,40 @@ fn unsafe_options_empty_sources_missing_sources_and_timeouts_fail_without_publis
             ..Default::default()
         },
     ] {
-        assert!(run(&config, &mut storage, options, &()).is_err());
+        assert!(run(&config, &mut storage, options, &()).await.is_err());
     }
     config.backup.source.files.include.clear();
-    assert!(run(&config, &mut storage, RunOptions::default(), &()).is_err());
+    assert!(
+        run(&config, &mut storage, RunOptions::default(), &())
+            .await
+            .is_err()
+    );
     config
         .backup
         .source
         .files
         .include
         .push("missing-source".into());
-    assert!(run(&config, &mut storage, RunOptions::default(), &()).is_err());
+    assert!(
+        run(&config, &mut storage, RunOptions::default(), &())
+            .await
+            .is_err()
+    );
     assert!(
         storage
             .disk("local")
             .unwrap()
             .files("laravel-backup")
+            .try_collect::<Vec<_>>()
+            .await
             .unwrap()
             .is_empty()
     );
 }
-#[test]
-fn verification_reads_contents_not_just_the_central_directory() {
+#[laravel::test(app = common::app)]
+async fn verification_reads_contents_not_just_the_central_directory() {
     struct Corrupt;
+    #[async_trait::async_trait]
     impl Lifecycle for Corrupt {
         fn zip_was_created(&self, path: &Path) -> Result<()> {
             let mut bytes = fs::read(path)?;
@@ -255,7 +283,7 @@ fn verification_reads_contents_not_just_the_central_directory() {
                 zip::ZipArchive::new(std::io::Cursor::new(&bytes))
                     .unwrap()
                     .len(),
-                4
+                3
             );
             fs::write(path, bytes)?;
             Ok(())
@@ -263,21 +291,28 @@ fn verification_reads_contents_not_just_the_central_directory() {
     }
     let (_root, mut config, mut storage) = fixture();
     config.backup.destination.compression_method = Compression::Store;
-    assert!(run(&config, &mut storage, RunOptions::default(), &Corrupt).is_err());
+    assert!(
+        run(&config, &mut storage, RunOptions::default(), &Corrupt)
+            .await
+            .is_err()
+    );
     assert!(
         storage
             .disk("local")
             .unwrap()
             .files("laravel-backup")
+            .try_collect::<Vec<_>>()
+            .await
             .unwrap()
             .is_empty()
     );
 }
-#[test]
-fn cancellation_before_publication_cleans_temporary_archives() {
+#[laravel::test(app = common::app)]
+async fn cancellation_before_publication_cleans_temporary_archives() {
     let (_root, config, mut storage) = fixture();
     let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
     struct Cancel(Arc<std::sync::atomic::AtomicBool>);
+    #[async_trait::async_trait]
     impl Lifecycle for Cancel {
         fn zip_was_created(&self, _path: &Path) -> Result<()> {
             self.0.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -293,6 +328,7 @@ fn cancellation_before_publication_cleans_temporary_archives() {
         },
         &Cancel(flag),
     )
+    .await
     .unwrap_err();
     assert!(matches!(error, spatie_backup::Error::Cancelled));
     assert!(
@@ -300,6 +336,8 @@ fn cancellation_before_publication_cleans_temporary_archives() {
             .disk("local")
             .unwrap()
             .files("laravel-backup")
+            .try_collect::<Vec<_>>()
+            .await
             .unwrap()
             .is_empty()
     );

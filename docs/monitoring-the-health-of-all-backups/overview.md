@@ -15,15 +15,14 @@ To install the monitor follow the regular [installation instructions](../install
 Instead of scheduling the `backup:run` and `backup:clean` commands, you should schedule the monitor command.
 
 ```rust
-use spatie_laravel_contracts::scheduling::{ScheduledCommand, Scheduler};
-# use spatie_laravel_standin::scheduling::LocalScheduler;
-# let mut schedule = LocalScheduler::default();
-schedule.register(ScheduledCommand {
-    command: "backup:monitor".into(), arguments: vec![],
-    expression: "0 3 * * *".into(), timezone: "UTC".into(),
-})?;
-# assert_eq!(schedule.tasks()[0].expression, "0 3 * * *");
-# Ok::<(), Box<dyn std::error::Error>>(())
+let app = laravel::Application::configure()
+    .replace_env(laravel::config::Env::default())
+    .with_providers(|providers| { providers.add(spatie_backup::BackupServiceProvider); })
+    .with_schedule(|schedule, _| {
+        schedule.command("backup:monitor").daily_at("03:00");
+    })
+    .create();
+# drop(app);
 ```
 
 If you want, you can still schedule `backup:run` and `backup:clean` to backup the monitoring application itself.

@@ -102,7 +102,7 @@ config.backup.source.files.ignore_unreadable_directories = false;
 config.backup.source.files.relative_path = None;
 // The names of the connections to the databases that should be backed up.
 // MySQL, PostgreSQL, SQLite and Mongo databases are supported.
-config.backup.source.databases = vec![std::env::var("DB_CONNECTION").unwrap_or_else(|_| "mysql".into())];
+config.backup.source.databases = vec![std::env::var("DB_CONNECTION").unwrap_or_else(|_| "postgres".into())];
 // The disk names on which the backups will be stored.
 config.backup.destination.disks = vec!["local".into()];
 # config.validate()?;
@@ -157,16 +157,7 @@ The default value of `config.backup.destination.disks` is a vector with only one
 
 We highly recommend that you configure some extra disks in your host and add them as destination filesystems for the backup. Those disks should use external servers or services (such as S3).
 
-If you need to pass extra options to the underlying disk driver, you can do so by adding a `backup_options` map to the configuration of that disk. In most cases this is not needed.
-
-```rust
-# use spatie_backup::Storage;
-# let mut storage = Storage::default();
-storage.backup_options.insert("s3".into(), std::collections::BTreeMap::from([
-    // add extra options here
-]));
-# assert!(storage.backup_options["s3"].is_empty());
-```
+Configure driver options on Laravel's actual filesystem disk. The package no longer has a `backup_options` header map; the framework disk API has no per-write metadata override. Local disks and optional S3 disks use the framework implementations.
 
 Set `continue_on_failure` to `true` to continue copying the zip file to other configured filesystems when one destination fails. The default is to fail on the first error.
 

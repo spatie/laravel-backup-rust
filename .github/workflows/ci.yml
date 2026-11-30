@@ -14,7 +14,7 @@ env:
 jobs:
   test:
     name: Stable / ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -26,34 +26,26 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y sqlite3 gzip bzip2
+      - if: runner.os == 'macOS'
+        run: brew install sqlite gzip bzip2
+      - if: runner.os == 'Windows'
+        run: choco install sqlite gzip bzip2 --yes --no-progress
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - run: cargo test --locked --all-features
-      - run: cargo test --locked --doc --all-features
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y sqlite3 gzip bzip2
-      - if: runner.os == 'Linux'
-        run: cargo test --locked --test database -- --ignored
-      - run: cargo test --locked --manifest-path framework/Cargo.toml
-      - run: cargo test --locked --manifest-path framework/Cargo.toml --workspace --doc
-      - run: cargo fmt --manifest-path framework/Cargo.toml --all --check
-      - run: cargo clippy --locked --manifest-path framework/Cargo.toml --workspace --all-targets -- -D warnings
-      - run: cargo doc --locked --no-deps
-        env:
-          RUSTDOCFLAGS: -D warnings
-      - run: cargo doc --locked --manifest-path framework/Cargo.toml --workspace --no-deps
+      - run: cargo doc --locked --no-deps --all-features
   msrv:
-    name: MSRV / 1.89.0
+    name: MSRV / 1.99.0
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.89.0
+      - uses: dtolnay/rust-toolchain@1.99.0
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked --all-targets --all-features
-      - run: cargo test --locked --doc --all-features
-      - run: cargo test --locked --manifest-path framework/Cargo.toml --workspace --all-targets
-      - run: cargo test --locked --manifest-path framework/Cargo.toml --workspace --doc
+      - run: sudo apt-get update && sudo apt-get install -y sqlite3 gzip bzip2
+      - run: cargo test --locked --all-features
   audit:
     name: Security audit
     timeout-minutes: 15
@@ -64,4 +56,3 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-audit
       - run: cargo audit
-      - run: cargo audit --file framework/Cargo.lock

@@ -1,29 +1,25 @@
 # Testing
 
-From the package directory:
+Requires Rust 1.99+, a C compiler, `sqlite3` 3.33+, `gzip` and `bzip2` on PATH. On Debian/Ubuntu install the native tools with `sudo apt-get install sqlite3 gzip bzip2`. All Cargo dependencies come from crates.io, so CI does not need a GitHub token for dependencies.
 
 ```sh
 cargo fmt --all --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
-cargo test --locked --test database -- --ignored
-RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps
+RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --all-features
 cargo audit
 ```
 
-The ignored native database test requires `sqlite3` 3.33+, `gzip` and `bzip2` on PATH. It creates databases in a disposable temporary directory, never uses an existing database, restores actual SQL and compares rows. The portable suite requires no database server or external cloud service. SMTP and webhook tests bind ephemeral loopback ports and send real messages/HTTP requests to local test servers.
+`cargo test` also runs the executable guide examples. Examples marked `no_run` compile but do not execute. Tests create their own disposable files and SQLite databases; never point tests at production data. No native SQLite test is ignored. Repeat with `cargo +1.99.0` for the minimum compiler. CI checks stable on Linux/macOS/Windows, MSRV on Linux and audits the single Cargo.lock. No bundled framework workspace remains.
 
-Check the bundled framework too:
+## What exercises the real framework
 
-```sh
-cargo fmt --manifest-path framework/Cargo.toml --all --check
-cargo clippy --locked --manifest-path framework/Cargo.toml --workspace --all-targets -- -D warnings
-cargo test --locked --manifest-path framework/Cargo.toml --workspace
-cargo audit --file framework/Cargo.lock
-```
+- `tests/commands.rs` registers `BackupServiceProvider` in a real application, writes SQLite rows using `laravel::db`, executes all four real console commands, restores files/SQL, executes `schedule:run`, and checks malformed options, missing destinations, retries and real cache-lock release.
+- `tests/database.rs` imports actual connection settings and uses native `sqlite3`, gzip and bzip2. It decrypts/extracts the archive, restores it into a fresh database and compares asymmetric row values. A table excluded from the dump stays absent, while a user table beginning with `sqlitex` survives.
+- `tests/backup.rs` uses real Laravel local disks for all 20 encryption/compression combinations, output exclusion, mutable hooks, unsafe paths, missing sources, cancellation, corruption and destination failures.
+- `tests/cleanup_monitor.rs` checks retention boundaries and real local-disk cleanup/inventory/monitoring.
+- `tests/notifications.rs` sends through Laravel's real log-mail transport and typed event listeners. Laravel's own mail capture additionally checks message content and recipients. Missing real mail credentials produce an error rather than passing through a replacement transport. All 31 package message catalogs are checked.
 
-The checked-in toolchain pins Rust 1.89. Repeat with `cargo +stable` to test the current compiler. The CI matrix explicitly sets `RUSTUP_TOOLCHAIN` so stable jobs do not accidentally use the pinned MSRV. Linux jobs also run the native SQLite test. macOS/Windows run the portable suite; Unix-only symlink tests are conditional. Root documentation examples run as doctests. Database examples in the dependency that assume live servers are compile-checked rather than executed by doctests.
+No tests contact S3, live SQL servers or real mail recipients. The default memory lock test proves contention in one application, not distributed locking. Configure a shared Laravel cache to coordinate processes. The private docs describe framework gaps rather than claim full PHP equivalence.
 
-All 28 Rust examples in the root guide execute. Setup, fixtures and assertions use hidden rustdoc `# ` lines. The cleanup example deletes a real temporary file, and the scheduling example runs successful and failing backup commands. Database-configuration examples prepare native commands without running a database server. The Pusher example checks its APNs payload and routes through an in-memory channel; it does not contact Pusher. Abstract method examples check their signatures against the package traits, not a custom cleanup or health policy.
-
-The db-dumper dependency has its own [native server test instructions](https://github.com/spatie/db-dumper-rust/blob/630793308a903a4063f715d282c9c6561c6e2040/docs/testing.md). Do not run those against production databases. See [PARITY.md](PARITY.md) for audit warnings and unverified live cloud behavior. No advisory is ignored by this package.
+`cargo audit` exits successfully without advisory suppression. On 2026-11-30 it reported two unmaintained-dependency warnings: `chrono` 0.4.45 (RUSTSEC-2026-0543) and `chrono-tz` 0.10.4 (RUSTSEC-2026-0555). Neither advisory has a fixed upgrade. These date libraries remain in the backup/retention API; ZIP also uses `chrono`. Replacing them needs separate work. No vulnerability advisory failed the audit. An integration test pass does not establish dependency security.

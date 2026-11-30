@@ -8,7 +8,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var("APP_ENV").unwrap_or_else(|_| "production".into())
     );
     config.backup.source.databases =
-        vec![std::env::var("DB_CONNECTION").unwrap_or_else(|_| "mysql".into())];
+        vec![std::env::var("DB_CONNECTION").unwrap_or_else(|_| "postgres".into())];
     config.backup.password = std::env::var("BACKUP_ARCHIVE_PASSWORD").ok();
     serde_json::to_writer_pretty(std::io::stdout(), &config)?;
     Ok(())
