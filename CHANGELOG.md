@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.2.0
+## 0.1.1
 
 - Resolve inherited database sources and notification labels after application configuration, preserving explicit overrides and empty database lists.
 - Use Laravel's application clock for all four console commands, including archive dates, retention and health checks.

@@ -50,7 +50,7 @@ cargo add spatie-laravel-backup
 
 Enable `database-sqlite`, `database-mysql` or `database-postgres` to import typed connection options for that backend. No database driver is enabled by default. For SQLite, use `cargo add spatie-laravel-backup --features database-sqlite`.
 
-Unspecified database sources and notification labels inherit the final application configuration, including changes in `with_config`. See the [0.2 upgrade notes](docs/installation-and-setup.md#upgrading-from-010) for explicit overrides.
+Unspecified database sources and notification labels inherit the final application configuration, including changes in `with_config`. See the [0.1.1 upgrade notes](docs/installation-and-setup.md#upgrading-from-010) for explicit overrides and required configuration type changes.
 
 ## Testing
 

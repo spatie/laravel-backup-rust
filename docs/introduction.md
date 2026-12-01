@@ -17,4 +17,4 @@ cargo run --features database-sqlite -- backup:run
 ## License
 
 - The package uses the [MIT license](https://github.com/spatie/laravel-backup-rust/blob/main/LICENSE.md).
-- Install [`spatie-laravel-backup` 0.2.0 from crates.io](https://crates.io/crates/spatie-laravel-backup).
+- Install [`spatie-laravel-backup` 0.1.1 from crates.io](https://crates.io/crates/spatie-laravel-backup).
