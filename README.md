@@ -18,7 +18,7 @@ spatie-laravel-backup = { git = "https://github.com/spatie/laravel-backup-rust" 
 
 ## Integration
 
-- Register the provider in your Laravel application and override its typed defaults.
+- Register the provider and edit its typed section with `section_mut::<Config>()` to preserve environment-backed defaults.
 - Configure database connections, disks, mail transports and scheduling through Laravel.
 - This example constructs an application without running commands. Use `.run()` instead of `.create()` in your application's `main`.
 
@@ -28,18 +28,18 @@ use spatie_backup::{service_provider, Config};
 
 # fn main() {
 let app = laravel::Application::configure()
-        .replace_env(laravel::config::Env::default())
+#       .replace_env(laravel::config::Env::default())
+#       .with_env("BACKUP_ARCHIVE_PASSWORD", "doctest-only-password")
         .with_providers(|providers| { providers.add(service_provider()); })
         .with_config(|config, _| {
             config.database.add_connection("sqlite", ConnectionConfig::new("sqlite://database/app.sqlite?mode=rwc"));
             config.filesystems.add_disk("backups", LocalDisk::new("storage/backups"));
 
-            let mut backup = Config::default();
+            let backup = config.section_mut::<Config>();
             backup.backup.source.databases = vec!["sqlite".into()];
             backup.backup.source.files.include = vec!["app".into(), "database".into()];
             backup.backup.destination.disks = vec!["backups".into()];
             backup.monitor_backups[0].disks = vec!["backups".into()];
-            config.set(backup);
         })
         .with_schedule(|schedule, _| {
             schedule.command("backup:clean --isolated").daily_at("01:00");
@@ -47,6 +47,7 @@ let app = laravel::Application::configure()
             schedule.command("backup:monitor").daily_at("03:00");
         })
         .create();
+# assert_eq!(app.config().section::<Config>().backup.password.as_deref(), Some("doctest-only-password"));
 # drop(app);
 # }
 ```

@@ -10,7 +10,7 @@ weight: 2
 use spatie_backup::events::BackupHasFailed;
 
 let app = laravel::Application::configure()
-    .replace_env(laravel::config::Env::default())
+#   .replace_env(laravel::config::Env::default())
     .with_events(|events, _| {
         events.listen(|event: laravel::event::Event<BackupHasFailed>| async move {
             tracing::error!(backup = ?event.backup_name, error = %event.error, "Backup failed");

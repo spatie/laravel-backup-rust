@@ -46,7 +46,7 @@ cargo run -- backup:monitor
 
 ```rust
 let app = laravel::Application::configure()
-    .replace_env(laravel::config::Env::default())
+#   .replace_env(laravel::config::Env::default())
     .with_providers(|providers| { providers.add(spatie_backup::service_provider()); })
     .with_schedule(|schedule, _| {
         schedule.command("backup:monitor").daily_at("03:00");

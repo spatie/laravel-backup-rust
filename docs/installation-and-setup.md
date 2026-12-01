@@ -14,27 +14,28 @@ spatie-laravel-backup = { git = "https://github.com/spatie/laravel-backup-rust" 
 ```
 
 - Register `service_provider()` in `Application::configure().with_providers(...)`. It uses package tools to install the `spatie_backup::Config` section, a transient container-managed `tokio::sync::Mutex<BackupManager>` and the four backup commands.
-- Override defaults in `with_config`. Package tools is a pinned public Git dependency.
+- Edit the registered section with `section_mut::<Config>()` in `with_config` to preserve environment-backed defaults. Package tools is a pinned public Git dependency.
 
 ```rust
 use laravel::config::{database::ConnectionConfig, filesystems::LocalDisk};
 use spatie_backup::{service_provider, Config};
 
 let app = laravel::Application::configure()
-    .replace_env(laravel::config::Env::default())
+#   .replace_env(laravel::config::Env::default())
+#   .with_env("BACKUP_ARCHIVE_PASSWORD", "doctest-only-password")
     .with_providers(|providers| { providers.add(service_provider()); })
     .with_config(|config, _| {
         config.database.default = "sqlite".into();
         config.database.add_connection("sqlite", ConnectionConfig::new("sqlite://database/app.sqlite?mode=rwc"));
         config.filesystems.add_disk("backups", LocalDisk::new("storage/backups"));
-        let mut backup = Config::default();
+        let backup = config.section_mut::<Config>();
         backup.backup.source.databases = vec!["sqlite".into()];
         backup.backup.source.files.include = vec!["app".into(), "database".into()];
         backup.backup.destination.disks = vec!["backups".into()];
         backup.monitor_backups[0].disks = vec!["backups".into()];
-        config.set(backup);
     })
     .create();
+# assert_eq!(app.config().section::<Config>().backup.password.as_deref(), Some("doctest-only-password"));
 # drop(app);
 ```
 
@@ -64,7 +65,7 @@ let app = laravel::Application::configure()
 
 ```rust
 let app = laravel::Application::configure()
-    .replace_env(laravel::config::Env::default())
+#   .replace_env(laravel::config::Env::default())
     .with_providers(|providers| { providers.add(spatie_backup::service_provider()); })
     .with_schedule(|schedule, _| {
         schedule.command("backup:clean --isolated").daily_at("01:00");

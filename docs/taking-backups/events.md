@@ -11,7 +11,7 @@ weight: 2
 use spatie_backup::events::BackupWasSuccessful;
 
 let app = laravel::Application::configure()
-    .replace_env(laravel::config::Env::default())
+#   .replace_env(laravel::config::Env::default())
     .with_providers(|providers| { providers.add(spatie_backup::service_provider()); })
     .with_events(|events, _| {
         events.listen(|event: laravel::event::Event<BackupWasSuccessful>| async move {
