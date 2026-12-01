@@ -17,4 +17,4 @@ cargo run -- backup:run
 ## License
 
 - The package uses the [MIT license](https://github.com/spatie/laravel-backup-rust/blob/main/LICENSE.md).
-- Install from the public Git repository. The package is not published on crates.io.
+- Install [`spatie-laravel-backup` 0.1.0 from crates.io](https://crates.io/crates/spatie-laravel-backup).

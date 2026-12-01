@@ -3,7 +3,7 @@ title: Requirements
 weight: 3
 ---
 
-- Rust 1.99+, edition 2024, and a C compiler for SQLite. The package integrates with `laravel-rust` 0.1.0 and is not distributed through crates.io.
+- Rust 1.99+, edition 2024, and a C compiler for SQLite. The package integrates with `laravel-rust` 0.1.0 and is available as version 0.1.0 on crates.io.
 
 - Install the native dump tools for your databases: `sqlite3` for SQLite, `mysqldump` for MySQL, `mariadb-dump` for MariaDB, `pg_dump` for PostgreSQL, or `mongodump` for a custom MongoDB dumper connection.
 - The framework itself supports SQLite, MySQL/MariaDB and PostgreSQL, not MongoDB.

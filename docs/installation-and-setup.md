@@ -5,16 +5,16 @@ weight: 5
 
 ## Basic installation
 
-- Add the public Git dependency. The package is not distributed through crates.io.
+- Install version 0.1.0 from crates.io.
 
 ```toml
 [dependencies]
 laravel = { package = "laravel-rust", version = "=0.1.0", default-features = false, features = ["database-sqlite"] }
-spatie-laravel-backup = { git = "https://github.com/spatie/laravel-backup-rust" }
+spatie-laravel-backup = "0.1.0"
 ```
 
 - Register `service_provider()` in `Application::configure().with_providers(...)`. It uses package tools to install the `spatie_backup::Config` section, a transient container-managed `tokio::sync::Mutex<BackupManager>` and the four backup commands.
-- Edit the registered section with `section_mut::<Config>()` in `with_config` to preserve environment-backed defaults. Package tools is a pinned public Git dependency.
+- Edit the registered section with `section_mut::<Config>()` in `with_config` to preserve environment-backed defaults. Package tools is installed from crates.io.
 
 ```rust
 use laravel::config::{database::ConnectionConfig, filesystems::LocalDisk};
