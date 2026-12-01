@@ -10,17 +10,31 @@ use spatie_db_dumper::{Bzip2Compressor, Database, DbDumper, GzipCompressor};
 use std::{
     collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
-    sync::Arc,
     time::{Duration, Instant},
 };
 
-pub type DumperFactory = Arc<dyn Fn(&Value) -> Result<DbDumper> + Send + Sync>;
-pub type CompressorFactory = Arc<dyn Fn(DbDumper) -> DbDumper + Send + Sync>;
+/// Creates a dumper for a registered driver from its connection configuration.
+pub type DumperFactory = Box<dyn Fn(&Value) -> Result<DbDumper> + Send + Sync>;
+/// Adds an application-defined compressor to a native dumper.
+pub type CompressorFactory = Box<dyn Fn(DbDumper) -> DbDumper + Send + Sync>;
+/// Native dumpers backed by named Laravel database connections.
 #[derive(Default)]
 pub struct DbDumperFactory {
+    /// Imported connection settings or explicit connection objects/URLs.
     pub connections: BTreeMap<String, Value>,
+    /// Factories keyed by lowercase driver name. Prefer [`Self::extend`] for registration.
     pub custom: BTreeMap<String, DumperFactory>,
+    /// Factories keyed by the configured dump compressor name.
     pub compressors: BTreeMap<String, CompressorFactory>,
+}
+impl std::fmt::Debug for DbDumperFactory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DbDumperFactory")
+            .field("connections", &self.connections.keys())
+            .field("custom", &self.custom.keys())
+            .field("compressors", &self.compressors.keys())
+            .finish()
+    }
 }
 impl DbDumperFactory {
     /// Import the application's actual database manager configuration, without opening pools.
@@ -96,10 +110,12 @@ impl DbDumperFactory {
         Ok(factory)
     }
 
+    /// Register a driver factory, normalizing the driver name to lowercase.
     pub fn extend(&mut self, driver: impl Into<String>, factory: DumperFactory) {
         self.custom
             .insert(driver.into().to_ascii_lowercase(), factory);
     }
+    /// Create a native dumper, applying read-endpoint overrides and dump options.
     pub fn create_from_connection(&self, name: &str) -> Result<DbDumper> {
         let config = self
             .connections
@@ -235,6 +251,7 @@ impl DbDumperFactory {
         }
         Ok(dumper)
     }
+    /// Dump selected connections into `db-dumps`, rejecting filename collisions.
     pub async fn dump(
         &self,
         config: &BackupConfig,
@@ -256,7 +273,7 @@ impl DbDumperFactory {
                 let remaining = timeout
                     .checked_sub(started.elapsed())
                     .filter(|d| !d.is_zero())
-                    .ok_or_else(|| crate::Error::Backup("backup timeout exceeded".into()))?;
+                    .ok_or(crate::Error::Timeout)?;
                 dumper = dumper.set_timeout(remaining);
             }
             if let Some(compressor) = &config.database_dump_compressor {
@@ -337,9 +354,7 @@ impl DbDumperFactory {
             let path = directory.join("db-dumps").join(filename);
             std::fs::create_dir_all(path.parent().ok_or_else(|| invalid("invalid dump path"))?)?;
             let output = path.clone();
-            tokio::task::spawn_blocking(move || dumper.dump_to_file(output))
-                .await
-                .map_err(|error| crate::Error::Backup(error.to_string()))??;
+            tokio::task::spawn_blocking(move || dumper.dump_to_file(output)).await??;
             paths.push(path);
         }
         Ok(paths)

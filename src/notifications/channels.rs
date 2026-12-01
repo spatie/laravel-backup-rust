@@ -42,13 +42,34 @@ impl Discord {
 
 /// Notification routes use Laravel's recipient contracts, not a separate sender runtime.
 pub enum Recipient {
+    /// Mail recipient with an optional backup-specific sender.
     Mail {
+        /// Recipient email address.
         address: String,
+        /// Sender override; `None` uses Laravel's configured sender.
         from: Option<MailSender>,
     },
+    /// Slack channel or webhook recipient.
     Slack(SlackConfig),
+    /// Discord webhook recipient.
     Discord(DiscordConfig),
+    /// JSON webhook recipient.
     Webhook(String),
+}
+
+impl std::fmt::Debug for Recipient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Mail { address, from } => f
+                .debug_struct("Mail")
+                .field("address", address)
+                .field("from", from)
+                .finish(),
+            Self::Slack(config) => config.fmt(f),
+            Self::Discord(config) => config.fmt(f),
+            Self::Webhook(_) => f.debug_struct("Webhook").finish_non_exhaustive(),
+        }
+    }
 }
 
 impl ReceivesMail for Recipient {

@@ -6,6 +6,7 @@ use chrono::{DateTime, Datelike, Days, Months, Utc};
 use serde_json::json;
 use std::collections::HashSet;
 
+/// Selects archives to delete from a newest-first inventory.
 pub trait CleanupStrategy: Send + Sync {
     /// Return only paths from this inventory. The job always protects the newest backup.
     fn deletions(
@@ -15,8 +16,12 @@ pub trait CleanupStrategy: Send + Sync {
         timezone: chrono_tz::Tz,
     ) -> Result<Vec<String>>;
 }
-#[derive(Default)]
-pub struct DefaultStrategy(pub StrategyConfig);
+/// Calendar-based retention followed by an optional storage limit.
+#[derive(Debug, Default)]
+pub struct DefaultStrategy(
+    /// Retention windows and storage limit.
+    pub StrategyConfig,
+);
 impl CleanupStrategy for DefaultStrategy {
     fn deletions(
         &self,
@@ -47,7 +52,7 @@ impl CleanupStrategy for DefaultStrategy {
             .ok_or_else(|| invalid("retention date overflow"))?;
         let mut groups = HashSet::new();
         let mut deletions = HashSet::new();
-        for backup in &backups.0 {
+        for backup in backups.iter() {
             let date = backup.date.with_timezone(&timezone);
             if date > all {
                 continue;
@@ -76,12 +81,11 @@ impl CleanupStrategy for DefaultStrategy {
                 .checked_mul(1024 * 1024)
                 .ok_or_else(|| invalid("storage limit overflow"))?;
             let mut size: u64 = backups
-                .0
                 .iter()
                 .filter(|b| !deletions.contains(&b.path))
                 .map(|b| b.size_in_bytes)
                 .sum();
-            for backup in backups.0.iter().skip(1).rev() {
+            for backup in backups.iter().skip(1).rev() {
                 if size <= max {
                     break;
                 }
@@ -91,45 +95,33 @@ impl CleanupStrategy for DefaultStrategy {
             }
         }
         Ok(backups
-            .0
             .iter()
             .filter(|b| deletions.contains(&b.path))
             .map(|b| b.path.clone())
             .collect())
     }
 }
+/// Delete selected archives, protecting the newest backup and rejecting foreign paths.
 pub async fn clean(
     config: &Config,
-    storage: &mut Storage,
+    storage: &Storage,
     strategy: &dyn CleanupStrategy,
     lifecycle: &dyn Lifecycle,
     now: DateTime<Utc>,
 ) -> Result<Vec<String>> {
     config.validate()?;
+    let timezone = config
+        .backup
+        .timezone
+        .parse()
+        .map_err(|_| invalid("invalid timezone"))?;
     let mut removed = Vec::new();
     for disk in &config.backup.destination.disks {
         let destination = BackupDestination::create(disk, &config.backup.name)?;
         let result = async {
-            let backups = destination
-                .backups(
-                    storage,
-                    config
-                        .backup
-                        .timezone
-                        .parse()
-                        .map_err(|_| invalid("invalid timezone"))?,
-                )
-                .await?;
-            let inventory: HashSet<_> = backups.0.iter().skip(1).map(|b| &b.path).collect();
-            let deletions = strategy.deletions(
-                &backups,
-                now,
-                config
-                    .backup
-                    .timezone
-                    .parse()
-                    .map_err(|_| invalid("invalid timezone"))?,
-            )?;
+            let backups = destination.backups(storage, timezone).await?;
+            let inventory: HashSet<_> = backups.iter().skip(1).map(|b| &b.path).collect();
+            let deletions = strategy.deletions(&backups, now, timezone)?;
             if deletions.iter().any(|path| !inventory.contains(path)) {
                 return Err(invalid(
                     "cleanup strategy selected a foreign or newest backup",
@@ -147,11 +139,6 @@ pub async fn clean(
         } else {
             "CleanupHasFailed"
         };
-        let timezone = config
-            .backup
-            .timezone
-            .parse()
-            .map_err(|_| invalid("invalid timezone"))?;
         let notification = lifecycle.event(event, json!({"disk_name": disk, "backup_name": config.backup.name, "error": result.as_ref().err().map(ToString::to_string), "backup_summary": destination.summary(storage, timezone).await})).await;
         match (result, notification) {
             (Err(operation), Err(notification)) => {

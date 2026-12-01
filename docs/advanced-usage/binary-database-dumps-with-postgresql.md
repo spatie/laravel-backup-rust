@@ -3,9 +3,8 @@ title: Binary database dumps with PostgreSQL
 weight: 3
 ---
 
-PostgreSQL has the ability to produce binary database dumps via the `pg_dump` command, which produce smaller files than the SQL format and are faster to restore. See the [full list](https://www.postgresql.org/docs/current/app-pgdump.html) of `pg_dump` flags.
-
-Add the extra flags in `Lifecycle::dumping_database` for the relevant Laravel connection. The following uses the external dumper builder; a real framework connection supplies its credentials.
+- PostgreSQL's `pg_dump --format=c` creates a custom-format archive for restoration with `pg_restore`. See the [pg_dump flags](https://www.postgresql.org/docs/current/app-pgdump.html).
+- Configure native flags in `Lifecycle::dumping_database` for application commands. The standalone factory below prepares a command without connecting to PostgreSQL:
 
 ```rust
 # use spatie_backup::database::DbDumperFactory;
@@ -21,9 +20,8 @@ factory.connections.insert("pgsql".into(), serde_json::json!({
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-This standalone factory example prepares the native command without connecting to PostgreSQL. In a Laravel application, import connections with `DbDumperFactory::from_framework()` or configure the existing dumper in a lifecycle hook. Laravel's database config does not have a backup-specific `dump` field.
-
-Additionally, you can change the file extension of the database dump file to signify that it is not a text SQL file.
+- In a Laravel application, import connections with `DbDumperFactory::from_framework()` or configure the existing dumper in a lifecycle hook. Laravel's database config does not have a backup-specific `dump` field.
+- Choose a dump extension that distinguishes the archive from a text SQL file:
 
 ```rust
 # use spatie_backup::Config;

@@ -1,3 +1,5 @@
+//! Native database dumps and restore checks using Laravel connection settings.
+
 use laravel::config::{database::ConnectionConfig, filesystems::LocalDisk};
 use spatie_backup::{
     BackupJob, Config, RunOptions, Storage, config::DumpFilenameBase, database::DbDumperFactory,
@@ -64,7 +66,7 @@ fn connection_urls_read_replicas_custom_drivers_and_dump_options_use_the_externa
     );
     factory.extend(
         "custom",
-        std::sync::Arc::new(|_| {
+        Box::new(|_| {
             Ok(spatie_db_dumper::DbDumper::new(
                 spatie_db_dumper::Database::MySql,
             ))

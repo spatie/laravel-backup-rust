@@ -16,33 +16,51 @@ pub use config::{
 /// A backup lifecycle event, dispatched by Laravel's typed event dispatcher.
 #[derive(Clone, Debug)]
 pub struct Event {
+    /// Lifecycle event name.
     pub name: String,
+    /// Event-specific metadata.
     pub payload: Value,
 }
 
+/// Notification severity, used for channel appearance.
 #[derive(Clone, Debug)]
 pub enum NotificationLevel {
+    /// A successful operation or healthy destination.
     Success,
+    /// A failed operation or unhealthy destination.
     Error,
 }
 
 /// The package's message content, delivered by Laravel's notification system.
 #[derive(Clone, Debug)]
 pub struct Notification {
+    /// Mail subject or Slack heading.
     pub subject: String,
+    /// Message title.
     pub title: String,
+    /// Plain-text message body.
     pub body: String,
+    /// Success or failure severity.
     pub level: NotificationLevel,
+    /// Labeled inventory details.
     pub fields: Vec<(String, String)>,
+    /// Structured webhook payload.
     pub data: Value,
 }
 
+/// Customizes content independently of Laravel's delivery channels.
 pub trait NotificationFactory: Send + Sync {
+    /// Build notification content for a lifecycle event.
     fn make(&self, event: &Event) -> Result<Notification>;
 }
+/// Builds messages from the bundled catalogs and inventory summaries.
+#[derive(Debug)]
 pub struct DefaultNotification {
+    /// Catalog locale, falling back to English.
     pub locale: String,
+    /// Application label in message templates.
     pub application_name: String,
+    /// Timezone used to render inventory timestamps.
     pub timezone: chrono_tz::Tz,
 }
 impl NotificationFactory for DefaultNotification {
@@ -182,6 +200,7 @@ fn human_size(bytes: u64) -> String {
     }
     unreachable!()
 }
+/// Resolve a catalog entry, fall back to English, and replace `:name` placeholders.
 pub fn translate(locale: &str, key: &str, replacements: &BTreeMap<&str, &str>) -> Result<String> {
     static TRANSLATIONS: std::sync::OnceLock<BTreeMap<String, BTreeMap<String, String>>> =
         std::sync::OnceLock::new();
@@ -200,15 +219,32 @@ pub fn translate(locale: &str, key: &str, replacements: &BTreeMap<&str, &str>) -
     }
     Ok(value)
 }
+/// Dispatches typed Laravel events and sends configured notifications.
 #[derive(Clone)]
 pub struct EventHandler {
+    /// Per-event channel routes and content settings.
     pub config: NotificationsConfig,
+    /// Timezone for inventory timestamps in messages.
     pub timezone: chrono_tz::Tz,
+    /// Optional content factories keyed by event name.
     pub notifications: BTreeMap<String, Arc<dyn NotificationFactory>>,
+    /// Mutable backup hooks and additional event handling.
     pub hooks: Arc<dyn Lifecycle>,
+    /// Suppress notification delivery while keeping event dispatch enabled.
     pub disabled: bool,
 }
+impl std::fmt::Debug for EventHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EventHandler")
+            .field("config", &self.config)
+            .field("timezone", &self.timezone)
+            .field("notifications", &self.notifications.keys())
+            .field("disabled", &self.disabled)
+            .finish_non_exhaustive()
+    }
+}
 impl EventHandler {
+    /// Create an event handler with default content, UTC dates and no mutable hooks.
     pub fn new(config: NotificationsConfig) -> Self {
         Self {
             config,
@@ -218,6 +254,7 @@ impl EventHandler {
             disabled: false,
         }
     }
+    /// Deliver configured notifications for an event without dispatching the event itself.
     pub async fn notify(&self, event: &Event) -> Result<()> {
         if self.disabled {
             return Ok(());

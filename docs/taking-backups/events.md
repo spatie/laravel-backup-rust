@@ -3,51 +3,51 @@ title: Events
 weight: 2
 ---
 
-Each lifecycle event is a separate type in `spatie_backup::events`. Listen with `with_events` and `laravel::event::Event<spatie_backup::events::BackupWasSuccessful>`, for example. Fields are typed Rust values. The `notifications::Event` envelope is also dispatched for consumers that handle all event kinds. Use mutable `Lifecycle` hooks when you need to change a manifest, archive or database dumper.
+- Subscribe to types in `spatie_backup::events` with Laravel's event dispatcher.
+- The `notifications::Event` envelope is also dispatched for listeners that handle all event kinds.
+- Events observe job state. Use `Lifecycle` hooks to modify a dumper, manifest or ZIP before publication.
+
+```rust
+use spatie_backup::events::BackupWasSuccessful;
+
+let app = laravel::Application::configure()
+    .replace_env(laravel::config::Env::default())
+    .with_providers(|providers| { providers.add(spatie_backup::service_provider()); })
+    .with_events(|events, _| {
+        events.listen(|event: laravel::event::Event<BackupWasSuccessful>| async move {
+            tracing::info!(disk = %event.disk_name, backup = %event.backup_name, "Backup stored");
+        });
+    })
+    .create();
+# drop(app);
+```
 
 ## BackupWasSuccessful
 
-`BackupWasSuccessful`
-
-This event is fired when the zip file containing all files that should be backed up has successfully been copied to a destination filesystem.
-
-It has two payload properties:
-
-- `disk_name`: a string containing the name of the destination disk.
-- `backup_name`: a string containing the name of the backup.
+- Fired once for each destination that accepts the archive.
+- `disk_name` and `backup_name` identify the disk and logical backup directory.
+- `backup_summary` contains a fresh inventory summary, or an `error` field if the inventory cannot be read.
 
 ## BackupHasFailed
 
-`BackupHasFailed`
-
-This event will be fired when something goes wrong while backing up.
-
-It has three payload properties:
-
-- `error`: an error message describing what went wrong.
-- `disk_name`: a nullable string containing the name of the destination disk. If this is `null` then something probably went wrong before the backup could be copied to a destination.
-- `backup_name`: a nullable string containing the name of the backup.
+- Fired after a failed backup exhausts its retries, or immediately for a failed disk when `continue_on_failure` is enabled.
+- `error` describes the failure.
+- `disk_name` and `backup_name` are optional when the failure cannot be attributed to a destination.
 
 ## BackupManifestWasCreated
 
-`BackupManifestWasCreated`
-
-Internally the package will build up a manifest of files. This manifest contains the dumps of the databases and any files that are selected for backup. All the files in the manifest will be zipped.
-
-It has one payload property `files`, a vector of paths. The `Lifecycle::manifest_was_created` hook receives a mutable `Manifest`.
+- Fired after source selection, database dumps and the mutable manifest hook.
+- `files` contains paths to the selected files, directories and generated dumps.
+- Use `Lifecycle::manifest_was_created` to [add files](../advanced-usage/adding-extra-files-to-a-backup.md).
 
 ## BackupZipWasCreated
 
-`BackupZipWasCreated`
-
-This event will be fired right after the zipfile, containing the dumps of the databases and any files that were selected for backup, is created, and before that zip will get copied over to the backup destination(s). You can use this event to do last minute manipulations on the created zip file.
-
-It has one payload property `path` which contains a path to the created zipfile. The `Lifecycle::zip_was_created` hook receives that path.
+- Fired after ZIP creation and the mutable ZIP hook, before verification and publication.
+- `path` identifies the temporary ZIP and is valid until the job returns.
+- Use `Lifecycle::zip_was_created` to modify the ZIP.
 
 ## DumpingDatabase
 
-`DumpingDatabase`
-
-This event will be fired before dumping the databases. You can use this event to do last minute manipulations on database dumper.
-
-Its payload identifies the connection and database. The `Lifecycle::dumping_database` hook receives a mutable `DbDumper` from the db-dumper crate.
+- Fired after the mutable dumper hook, before native dump execution.
+- `connection` and `database` identify the selected Laravel connection and database.
+- Use `Lifecycle::dumping_database` to change native dump options.

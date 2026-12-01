@@ -41,7 +41,8 @@ jobs:
         run: choco install sqlite gzip bzip2 --yes --no-progress
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - run: cargo test --locked --all-features
+      - run: cargo test --locked --all-targets --all-features
+      - run: cargo test --locked --doc --all-features
       - run: cargo doc --locked --no-deps --all-features
   msrv:
     name: MSRV / 1.99.0
@@ -57,7 +58,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.0
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y sqlite3 gzip bzip2
-      - run: cargo test --locked --all-features
+      - run: cargo test --locked --all-targets --all-features
+      - run: cargo test --locked --doc --all-features
   audit:
     name: Security audit
     timeout-minutes: 15

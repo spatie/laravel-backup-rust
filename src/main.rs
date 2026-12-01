@@ -1,3 +1,5 @@
+//! Standalone Laravel console entry point for backup commands.
+
 fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
     let backup = std::env::var_os("BACKUP_CONFIG")
         .map(|path| -> spatie_backup::Result<spatie_backup::Config> {

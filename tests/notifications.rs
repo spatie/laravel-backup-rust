@@ -1,3 +1,5 @@
+//! Notification content, native delivery channels and typed framework events.
+
 use serde_json::json;
 use spatie_backup::{
     Lifecycle,

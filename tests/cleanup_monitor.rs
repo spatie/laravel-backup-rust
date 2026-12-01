@@ -1,10 +1,15 @@
+//! Retention and health checks against public inventories and Laravel disks.
+
 use chrono::{DateTime, TimeZone, Utc};
 use laravel::config::filesystems::LocalDisk;
 use spatie_backup::{
     Backup, BackupCollection, BackupDestination, Config, Storage,
     cleanup::{CleanupStrategy, DefaultStrategy, clean},
     config::StrategyConfig,
-    monitor::{HealthCheck, MaximumAgeInDays, MaximumStorageInMegabytes, default_checks, statuses},
+    monitor::{
+        HealthCheck, HealthCheckError, MaximumAgeInDays, MaximumStorageInMegabytes, default_checks,
+        statuses,
+    },
 };
 mod common;
 
@@ -12,17 +17,59 @@ fn date(value: &str) -> DateTime<Utc> {
     value.parse().unwrap()
 }
 fn backups(dates: &[&str]) -> BackupCollection {
-    BackupCollection(
-        dates
-            .iter()
-            .enumerate()
-            .map(|(i, d)| Backup {
-                path: format!("app/{i}.zip"),
-                date: date(d),
-                size_in_bytes: 1024 * 1024,
-            })
-            .collect(),
-    )
+    BackupCollection::new(dates.iter().enumerate().map(|(i, d)| Backup {
+        path: format!("app/{i}.zip"),
+        date: date(d),
+        size_in_bytes: 1024 * 1024,
+    }))
+}
+
+#[test]
+fn inventories_keep_newest_first_even_when_constructed_or_deserialized_out_of_order() {
+    let entries = vec![
+        Backup {
+            path: "app/old.zip".into(),
+            date: date("2020-01-01T00:00:00Z"),
+            size_in_bytes: 3,
+        },
+        Backup {
+            path: "app/a.zip".into(),
+            date: date("2026-11-23T11:00:00Z"),
+            size_in_bytes: 7,
+        },
+        Backup {
+            path: "app/z.zip".into(),
+            date: date("2026-11-23T11:00:00Z"),
+            size_in_bytes: 11,
+        },
+    ];
+    let from_json: BackupCollection = serde_json::from_value(serde_json::json!(entries)).unwrap();
+    for inventory in [BackupCollection::new(entries), from_json] {
+        assert_eq!(
+            inventory
+                .iter()
+                .map(|backup| backup.path.as_str())
+                .collect::<Vec<_>>(),
+            ["app/z.zip", "app/a.zip", "app/old.zip"]
+        );
+        assert_eq!(inventory.newest().unwrap().path, "app/z.zip");
+        assert_eq!(inventory.oldest().unwrap().path, "app/old.zip");
+        assert_eq!(inventory.size(), 21);
+        let strategy = DefaultStrategy(StrategyConfig {
+            keep_all_backups_for_days: 0,
+            keep_daily_backups_for_days: 1,
+            keep_weekly_backups_for_weeks: 0,
+            keep_monthly_backups_for_months: 0,
+            keep_yearly_backups_for_years: 0,
+            delete_oldest_backups_when_using_more_megabytes_than: None,
+        });
+        assert_eq!(
+            strategy
+                .deletions(&inventory, date("2026-11-23T12:00:00Z"), chrono_tz::UTC)
+                .unwrap(),
+            ["app/a.zip", "app/old.zip"]
+        );
+    }
 }
 
 #[test]
@@ -131,26 +178,30 @@ fn tiered_retention_uses_calendar_days_weeks_months_years_and_preserves_newest()
 fn age_and_size_checks_disagree_at_their_exact_boundaries() {
     let inventory = backups(&["2026-11-22T12:00:00Z", "2026-11-21T12:00:00Z"]);
     let now = date("2026-11-23T12:00:00Z");
-    assert!(MaximumAgeInDays.check_health(&inventory, now, 1.0).is_err());
+    assert_eq!(
+        MaximumAgeInDays.check_health(&inventory, now, 1.0),
+        Err(HealthCheckError::TooOld(date("2026-11-22T12:00:00Z")))
+    );
     assert!(
         MaximumAgeInDays
             .check_health(&inventory, now - chrono::Duration::milliseconds(1), 1.0)
             .is_ok()
     );
-    assert!(
-        MaximumAgeInDays
-            .check_health(&BackupCollection::default(), now, 1.0)
-            .is_err()
+    assert_eq!(
+        MaximumAgeInDays.check_health(&BackupCollection::default(), now, 1.0),
+        Err(HealthCheckError::NoBackups)
     );
     assert!(
         MaximumStorageInMegabytes
             .check_health(&inventory, now, 2.0)
             .is_ok()
     );
-    assert!(
-        MaximumStorageInMegabytes
-            .check_health(&inventory, now, 1.999)
-            .is_err()
+    assert_eq!(
+        MaximumStorageInMegabytes.check_health(&inventory, now, 1.999),
+        Err(HealthCheckError::StorageExceeded {
+            bytes: 2 * 1024 * 1024,
+            maximum_megabytes: 1.999,
+        })
     );
     // PHP MaximumAgeInDaysTest: fractional days must not be truncated to whole days.
     for (days, seconds) in [(1.0 / 24.0, 3600), (1.5, 129600)] {
@@ -224,7 +275,7 @@ async fn inventory_cleanup_and_reachability_are_observable_through_real_disks() 
     );
     let removed = clean(
         &config,
-        &mut storage,
+        &storage,
         &DefaultStrategy::default(),
         &(),
         date("2026-11-23T12:00:00Z"),
@@ -275,6 +326,7 @@ async fn inventory_cleanup_and_reachability_are_observable_through_real_disks() 
     .await
     .unwrap();
     assert!(!status[0].reachable);
+    assert!(!status[0].is_healthy());
     assert_eq!(status[0].failure_messages.len(), 1);
     assert_eq!(status[0].failure_messages[0].check, "IsReachable");
     config.monitor_backups.clear();
