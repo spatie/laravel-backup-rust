@@ -4052,9 +4052,9 @@ dependencies = [
 
 [[package]]
 name = "spatie-db-dumper"
-version = "1.0.2"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4a843b21d23171e8909e5c19ce3653a98846049405e4fb044fe2130005a4f92"
+checksum = "279c8cfdb1b9c4c14661f6f89aec314794baef3870186754dc9fb8020b3814d3"
 dependencies = [
  "percent-encoding",
  "same-file",
@@ -4093,7 +4093,8 @@ dependencies = [
 [[package]]
 name = "spatie-laravel-package-tools"
 version = "0.1.0"
-source = "git+https://github.com/spatie/laravel-package-tools-rust?rev=f6bd3392e3376617a7835b898d9b4daeae54bf55#f6bd3392e3376617a7835b898d9b4daeae54bf55"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a431947584d540352f4476ecd384a1871561e4e60de96586e5574b74f6d98c09"
 dependencies = [
  "laravel-rust",
 ]

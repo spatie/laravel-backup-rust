@@ -6,7 +6,6 @@ rust-version = "1.99"
 license = "MIT"
 description = "Back up application files and databases, clean old backups and monitor their health"
 repository = "https://github.com/spatie/laravel-backup-rust"
-publish = false
 authors = ["Spatie <info@spatie.be>"]
 documentation = "https://github.com/spatie/laravel-backup-rust/tree/main/docs"
 readme = "README.md"
@@ -17,8 +16,8 @@ categories = ["filesystem"]
 name = "spatie_backup"
 
 [dependencies]
-spatie-laravel-package-tools = { git = "https://github.com/spatie/laravel-package-tools-rust", rev = "f6bd3392e3376617a7835b898d9b4daeae54bf55" }
-spatie-db-dumper = "1.0.1"
+spatie-laravel-package-tools = "0.1.0"
+spatie-db-dumper = "0.1.0"
 laravel = { package = "laravel-rust", version = "=0.1.0", default-features = false, features = ["database-sqlite"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs"] }
 tokio-util = { version = "0.7", features = ["io"] }
