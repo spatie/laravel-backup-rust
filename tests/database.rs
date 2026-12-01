@@ -102,7 +102,7 @@ async fn database_dump_is_filtered_compressed_archived_and_restorable() {
     };
     let base = root.path().to_owned();
     let app = laravel::Application::configure()
-        .replace_env(laravel::config::Env::default())
+        .for_testing(root.path())
         .with_config(move |config, _| {
             config.app.base_path = base;
             config.database.default = "sqlite".into();
@@ -211,7 +211,7 @@ async fn framework_connection_options_preserve_sqlite_paths_readers_writers_and_
     let root = tempfile::tempdir().unwrap();
     let base = root.path().to_owned();
     let app = laravel::Application::configure()
-        .replace_env(laravel::config::Env::default())
+        .for_testing(root.path())
         .with_config(move |config, _| {
             config.app.base_path = base;
             config.database.add_connection(
@@ -295,7 +295,7 @@ async fn framework_connection_options_preserve_sqlite_paths_readers_writers_and_
         ),
     ] {
         let app = laravel::Application::configure()
-            .replace_env(laravel::config::Env::default())
+            .for_testing(root.path())
             .with_config(move |config, _| {
                 config.database.add_connection(
                     "invalid-sqlite-reader",

@@ -13,7 +13,7 @@ async fn real_dispatcher_runs_listeners_and_real_notification_pipeline_delivers_
     let seen = Arc::new(Mutex::new(Vec::new()));
     let listener = seen.clone();
     let app = laravel::Application::configure()
-        .replace_env(laravel::config::Env::default())
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_events(move |events, _| {
             events.listen(move |event: laravel::event::Event<Event>| {
                 let listener = listener.clone();
@@ -85,7 +85,7 @@ async fn notification_suppression_keeps_real_events_and_unsupported_channels_fai
 #[tokio::test]
 async fn real_mail_transport_errors_propagate() {
     let app = laravel::Application::configure()
-        .replace_env(laravel::config::Env::default())
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_config(|config, _| {
             config.mail.default = "resend".into();
         })

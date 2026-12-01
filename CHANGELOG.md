@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.1.2
+
+- Preserve Laravel's generated application key and isolated defaults in integration tests while retaining application-specific environment overrides.
+- Document native test application setup and use Package Tools 0.1.2.
+
 ## 0.1.1
 
 - Resolve inherited database sources and notification labels after application configuration, preserving explicit overrides and empty database lists.

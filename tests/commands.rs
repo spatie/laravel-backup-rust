@@ -23,7 +23,7 @@ use std::{
 fn application(root: &std::path::Path) -> laravel::Application {
     let root = root.to_owned();
     laravel::Application::configure()
-        .replace_env(laravel::config::Env::default())
+        .for_testing(&root)
         .with_providers(|providers| {
             providers.add(service_provider());
         })
