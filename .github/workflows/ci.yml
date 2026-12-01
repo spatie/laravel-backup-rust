@@ -89,7 +89,7 @@ jobs:
           GH_TOKEN: ${{ secrets.SPATIE_GITHUB_TOKEN }}
         run: |
           if [ -n "$GH_TOKEN" ]; then gh auth setup-git; fi
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@1.120.0
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y sqlite3 gzip bzip2
       - run: cargo test --locked --all-targets --all-features
