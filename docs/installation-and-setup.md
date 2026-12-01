@@ -5,12 +5,12 @@ weight: 5
 
 ## Basic installation
 
-- Install version 0.1.0 from crates.io.
+- Install version 0.2.0 from crates.io.
 
 ```toml
 [dependencies]
 laravel = { package = "laravel-rust", version = "=0.1.0", default-features = false, features = ["database-sqlite"] }
-spatie-laravel-backup = "0.1.0"
+spatie-laravel-backup = { version = "0.2.0", features = ["database-sqlite"] }
 ```
 
 - Register `service_provider()` in `Application::configure().with_providers(...)`. It uses package tools to install the `spatie_backup::Config` section, a transient container-managed `tokio::sync::Mutex<BackupManager>` and the four backup commands.
@@ -29,7 +29,6 @@ let app = laravel::Application::configure()
         config.database.add_connection("sqlite", ConnectionConfig::new("sqlite://database/app.sqlite?mode=rwc"));
         config.filesystems.add_disk("backups", LocalDisk::new("storage/backups"));
         let backup = config.section_mut::<Config>();
-        backup.backup.source.databases = vec!["sqlite".into()];
         backup.backup.source.files.include = vec!["app".into(), "database".into()];
         backup.backup.destination.disks = vec!["backups".into()];
         backup.monitor_backups[0].disks = vec!["backups".into()];
@@ -43,7 +42,7 @@ let app = laravel::Application::configure()
 
 ## Configuring backup settings
 
-- `Config::default()` contains the complete package defaults. Generate an environment-backed JSON copy with `cargo run --example config > backup.json`.
+- `Config::default()` contains the complete package defaults. Generate an environment-backed JSON copy with `cargo run --features database-sqlite --example config > backup.json`, selecting the backend used by your application.
 - The file contains backup policy and connection/disk names, not database credentials or disk definitions. It includes `BACKUP_ARCHIVE_PASSWORD` when set; keep the generated file out of version control.
 - Unknown keys fail. Set source paths, destination disks, monitored disks, retention and notification recipients before using it.
 
@@ -51,13 +50,21 @@ let app = laravel::Application::configure()
 - For the bundled binary, `BACKUP_CONFIG` optionally loads this package section at startup.
 - Source includes, exclusions, relative archive paths and temporary directories resolve against `config.app.base_path`. CLI `--exclude` paths use that same root.
 
-- The provider reads `APP_NAME` for the backup and monitored-backup name, the application's name/environment for notification text, its default database connection, and `BACKUP_ARCHIVE_PASSWORD`.
+- The provider reads `APP_NAME` for the backup and monitored-backup name, and `BACKUP_ARCHIVE_PASSWORD` for archive encryption. The manager resolves unspecified database sources and notification labels from the final application configuration, after `with_config` has run. The typed section keeps these settings as `None` until resolution.
 - Laravel's mail config supplies the sender unless `notifications.mail.from` overrides it.
 - `log_enabled = false` disables backup activity messages. Otherwise they use the `spatie_backup` tracing target and Laravel's configured logging sinks; no separate logger is installed.
 
 - Laravel's standalone defaults read `DB_CONNECTION`, `DATABASE_URL` and its normal filesystem/mail/cache environment variables. Use application config for additional disks/connections.
 - The default local disk is `storage/app/private`, so a backup named `laravel-backup` lands in `storage/app/private/laravel-backup`.
 - SQLite paths resolve against `config.app.base_path`; in-memory SQLite cannot be dumped by a separate process.
+
+## Upgrading from 0.1.0
+
+- Database drivers are opt-in. Enable `database-sqlite` for SQLite, `database-mysql` for typed MySQL/MariaDB options, or `database-postgres` for typed PostgreSQL options. PostgreSQL and MySQL connection URLs do not need typed-driver features. Enabling a driver on Laravel alone does not enable this package's typed adapter.
+- `backup.source.databases` is now `Option<Vec<String>>`. Leave it `None` to inherit the final default database, set `Some(vec!["reporting".into()])` to choose sources, or `Some(vec![])` to disable database dumps. In JSON, omit the key or use `null` to inherit; arrays, including `[]`, are explicit overrides.
+- `notifications.application_name` is now `Option<String>`. Leave it `None` to inherit the final application name/environment or set `Some("My application (production)".into())` to override it. JSON strings remain explicit overrides, even if they equal an earlier default or are empty.
+- Alternate `--config` files and `BACKUP_CONFIG` use the same inheritance rules. Existing JSON arrays and notification strings retain their meaning.
+- Console archive dates, retention and health checks now use Laravel's clock. `BackupManager::execute` and `BackupJob::run` still accept explicit Chrono timestamps for direct callers.
 
 ## Scheduling
 

@@ -119,7 +119,7 @@ async fn database_dump_is_filtered_compressed_archived_and_restorable() {
         .execute(&pool).await.unwrap();
     for compressor in [None, Some("gzip"), Some("bzip2")] {
         let mut config = Config::default();
-        config.backup.source.databases = vec!["sqlite".into()];
+        config.backup.source.databases = Some(vec!["sqlite".into()]);
         config.backup.source.files.include.clear();
         config.backup.temporary_directory = temporary.clone();
         config.backup.database_dump_compressor = compressor.map(str::to_owned);
@@ -204,6 +204,7 @@ async fn database_dump_is_filtered_compressed_archived_and_restorable() {
     }).await;
 }
 
+#[cfg(feature = "database-sqlite")]
 #[tokio::test]
 async fn framework_connection_options_preserve_sqlite_paths_readers_writers_and_mariadb() {
     use laravel::config::database::Endpoint;

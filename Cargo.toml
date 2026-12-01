@@ -1,6 +1,6 @@
 [package]
 name = "spatie-laravel-backup"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -12,13 +12,16 @@ readme = "README.md"
 keywords = ["spatie", "backup"]
 categories = ["filesystem"]
 
+[package.metadata.docs.rs]
+all-features = true
+
 [lib]
 name = "spatie_backup"
 
 [dependencies]
 spatie-laravel-package-tools = "0.1.0"
 spatie-db-dumper = "0.1.0"
-laravel = { package = "laravel-rust", version = "=0.1.0", default-features = false, features = ["database-sqlite"] }
+laravel = { package = "laravel-rust", version = "=0.1.0", default-features = false, features = ["database"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs"] }
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
@@ -36,8 +39,13 @@ tempfile = "3"
 zip = { version = "9.8", default-features = false, features = ["deflate", "bzip2", "xz", "aes-crypto", "chrono"] }
 clap = { version = "4", features = ["derive"] }
 
+[dev-dependencies]
+laravel = { package = "laravel-rust", version = "=0.1.0", default-features = false, features = ["database-sqlite"] }
+
 [features]
+default = []
 s3 = ["laravel/s3"]
+database-sqlite = ["laravel/database-sqlite"]
 database-mysql = ["laravel/database-mysql"]
 database-postgres = ["laravel/database-postgres"]
 

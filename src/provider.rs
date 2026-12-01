@@ -17,10 +17,7 @@ pub fn service_provider() -> impl ServiceProvider {
             let mut backup = Config::default();
             backup.backup.name = env.get("APP_NAME").unwrap_or(backup.backup.name);
             backup.monitor_backups[0].name = backup.backup.name.clone();
-            backup.backup.source.databases = vec![config.database.default.clone()];
             backup.backup.password = env.get("BACKUP_ARCHIVE_PASSWORD");
-            backup.notifications.application_name =
-                format!("{} ({})", config.app.name, config.app.env);
             config.set(backup);
         })
         .register(|app| {
@@ -158,11 +155,8 @@ async fn execute(
     console: &mut Console,
     command: BackupCommand,
 ) -> laravel::Result<u8> {
-    let (code, output) = manager
-        .lock()
-        .await
-        .execute(&command, chrono::Utc::now())
-        .await?;
+    let now = std::time::SystemTime::try_from(laravel::now().timestamp())?;
+    let (code, output) = manager.lock().await.execute(&command, now.into()).await?;
     console.line(output);
     Ok(code)
 }

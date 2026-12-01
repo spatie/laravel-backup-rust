@@ -35,7 +35,7 @@ fn fixture() -> (tempfile::TempDir, Config, Storage) {
     let mut config = Config::default();
     config.backup.source.files.include = vec![source.clone()];
     config.backup.source.files.relative_path = Some(source.clone());
-    config.backup.source.databases.clear();
+    config.backup.source.databases = Some(vec![]);
     config.backup.source.files.exclude = vec![source.join("excluded").to_str().unwrap().into()];
     config.backup.temporary_directory = source.join("temp");
     config.backup.verify_backup = true;

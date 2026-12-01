@@ -59,6 +59,7 @@ impl DbDumperFactory {
             };
             let mut source = match &source {
                 Source::Url(url) => url.clone(),
+                #[cfg(feature = "database-sqlite")]
                 Source::Sqlite(options) => {
                     if endpoint.is_some_and(|host| matches!(host, Host::Address(_))) {
                         return Err(invalid("SQLite does not support host overrides"));
@@ -97,6 +98,7 @@ impl DbDumperFactory {
                 }
                 source = url.into();
             }
+            #[cfg(feature = "database-sqlite")]
             let value = if source.starts_with("sqlite:") {
                 let options: laravel::db::sqlx::sqlite::SqliteConnectOptions = source
                     .parse()
@@ -105,6 +107,8 @@ impl DbDumperFactory {
             } else {
                 json!({"url": source})
             };
+            #[cfg(not(feature = "database-sqlite"))]
+            let value = json!({"url": source});
             factory.connections.insert(name, value);
         }
         Ok(factory)
@@ -264,7 +268,12 @@ impl DbDumperFactory {
         let mut paths = Vec::new();
         let mut names = HashSet::new();
         let started = Instant::now();
-        for name in &config.source.databases {
+        let databases = config
+            .source
+            .databases
+            .clone()
+            .unwrap_or_else(|| vec![laravel::config().database.default.clone()]);
+        for name in &databases {
             if !allowed.is_empty() && !allowed.contains(name) {
                 continue;
             }
@@ -360,6 +369,7 @@ impl DbDumperFactory {
         Ok(paths)
     }
 }
+#[cfg(feature = "database-sqlite")]
 fn sqlite_connection(options: &laravel::db::sqlx::sqlite::SqliteConnectOptions) -> Value {
     use laravel::db::sqlx::ConnectOptions;
     // SQLx 0.9's URL serializer panics on its own generated in-memory filenames.

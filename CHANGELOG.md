@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.2.0
+
+- Resolve inherited database sources and notification labels after application configuration, preserving explicit overrides and empty database lists.
+- Use Laravel's application clock for all four console commands, including archive dates, retention and health checks.
+- Make SQLite opt-in through `database-sqlite`, matching the existing MySQL/PostgreSQL typed adapters. No database driver is enabled by default.
+- Change `backup.source.databases` and `notifications.application_name` to optional values: `None` inherits, while `Some(...)` overrides. Existing JSON arrays and strings remain explicit overrides.
+- Document 0.1.0 migration steps and test late application defaults, overrides and frozen-clock commands.
+
+## 0.1.0
+
 - Rename the Cargo package to `spatie-laravel-backup`, retaining `spatie_backup` imports.
 - Install config, transient services and commands through the package-tools provider function.
 - Add typed lifecycle events, native Slack/Discord/webhook notifications and typed mail routes with sender overrides.
@@ -13,7 +23,3 @@
 - Reject webhook redirects and redact webhook URLs from delivery errors.
 - Recover container resolution after a service factory panics, including the bundled runtime.
 - Update db-dumper to preserve SQLite user tables with names such as `sqlitex_data`.
-
-## 0.1.0
-
-Initial unpublished application backup package.
