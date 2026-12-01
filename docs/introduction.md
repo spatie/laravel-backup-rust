@@ -11,10 +11,10 @@ weight: 1
 - Follow the [installation guide](installation-and-setup.md) to register the provider and configure the application, then run:
 
 ```sh
-cargo run -- backup:run
+cargo run --features database-sqlite -- backup:run
 ```
 
 ## License
 
 - The package uses the [MIT license](https://github.com/spatie/laravel-backup-rust/blob/main/LICENSE.md).
-- Install [`spatie-laravel-backup` 0.1.0 from crates.io](https://crates.io/crates/spatie-laravel-backup).
+- Install [`spatie-laravel-backup` 0.1.1 from crates.io](https://crates.io/crates/spatie-laravel-backup).

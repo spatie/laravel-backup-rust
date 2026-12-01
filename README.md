@@ -15,7 +15,7 @@ let app = laravel::Application::configure()
         config.filesystems.add_disk("backups", LocalDisk::new("storage/backups"));
 
         let backup = config.section_mut::<Config>();
-        backup.backup.source.databases = vec!["sqlite".into()];
+        backup.backup.source.databases = Some(vec!["sqlite".into()]);
         backup.backup.source.files.include = vec!["app".into(), "database".into()];
         backup.backup.destination.disks = vec!["backups".into()];
         backup.monitor_backups[0].disks = vec!["backups".into()];
@@ -47,6 +47,10 @@ You can install the package with Cargo:
 ```sh
 cargo add spatie-laravel-backup
 ```
+
+Enable `database-sqlite`, `database-mysql` or `database-postgres` to import typed connection options for that backend. No database driver is enabled by default. For SQLite, use `cargo add spatie-laravel-backup --features database-sqlite`.
+
+Unspecified database sources and notification labels inherit the final application configuration, including changes in `with_config`. See the [0.1.1 upgrade notes](docs/installation-and-setup.md#upgrading-from-010) for explicit overrides and required configuration type changes.
 
 ## Testing
 

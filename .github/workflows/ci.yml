@@ -44,6 +44,40 @@ jobs:
       - run: cargo test --locked --all-targets --all-features
       - run: cargo test --locked --doc --all-features
       - run: cargo doc --locked --no-deps --all-features
+  database-features:
+    name: Isolated / ${{ matrix.driver }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [sqlite, mysql, postgres]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile a consumer without package dev-dependencies
+        shell: bash
+        run: |
+          consumer="$RUNNER_TEMP/backup-consumer"
+          mkdir -p "$consumer/src"
+          cat > "$consumer/Cargo.toml" <<EOF
+          [package]
+          name = "backup-consumer"
+          version = "0.0.0"
+          edition = "2024"
+          [dependencies]
+          spatie-laravel-backup = { path = "$GITHUB_WORKSPACE", default-features = false, features = ["database-${{ matrix.driver }}"] }
+          EOF
+          echo 'pub use spatie_backup::service_provider;' > "$consumer/src/lib.rs"
+          CARGO_TARGET_DIR=target cargo check --manifest-path "$consumer/Cargo.toml"
+          cargo tree --manifest-path "$consumer/Cargo.toml" --edges normal > "$consumer/tree.txt"
+          for other in sqlite mysql postgres; do
+            if [ "$other" != "${{ matrix.driver }}" ] && grep -q "sqlx-$other v" "$consumer/tree.txt"; then
+              echo "Unexpected SQLx backend: $other"
+              exit 1
+            fi
+          done
   msrv:
     name: MSRV / 1.99.0
     runs-on: ubuntu-latest

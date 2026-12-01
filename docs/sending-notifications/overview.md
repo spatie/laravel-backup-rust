@@ -16,12 +16,13 @@ config.notifications.mail.to = vec!["backups@example.com".into(), "operations@ex
 config.notifications.webhook.url = "https://hooks.example.com/backups".into();
 config.notifications.notifications.insert("BackupHasFailed".into(), vec!["mail".into(), "webhook".into()]);
 config.notifications.locale = "en".into();
-config.notifications.application_name = "My application (production)".into();
+config.notifications.application_name = Some("My application (production)".into());
 config.backup.timezone = "Europe/Rome".into();
 # assert_eq!(config.notifications.mail.to[0], "backups@example.com");
 ```
 
 - The default event map enables mail for `BackupHasFailed`, `BackupWasSuccessful`, `CleanupHasFailed`, `CleanupWasSuccessful`, `HealthyBackupWasFound` and `UnhealthyBackupWasFound`.
+- Leave `application_name` as `None` to use the final Laravel application name and environment. An explicit `Some(...)` label always wins, including an empty string.
 - Remove an entry or set its channel list to empty to stop sending for that event. `--disable-notifications` suppresses every channel without suppressing Laravel events or mutable lifecycle hooks.
 
 - Configure the mail transport in Laravel's `config.mail`. Its sender is the default, or set `notifications.mail.from` to a `MailSender` for backup-specific mail. JSON accepts `mail.to` as either a single address or an array.

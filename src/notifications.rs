@@ -264,7 +264,12 @@ impl EventHandler {
                 || {
                     DefaultNotification {
                         locale: self.config.locale.clone(),
-                        application_name: self.config.application_name.clone(),
+                        application_name: self.config.application_name.clone().unwrap_or_else(
+                            || {
+                                let config = laravel::config();
+                                format!("{} ({})", config.app.name, config.app.env)
+                            },
+                        ),
                         timezone: self.timezone,
                     }
                     .make(event)

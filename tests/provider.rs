@@ -37,11 +37,18 @@ async fn provider_reads_environment_and_relative_paths_use_the_application_root(
     assert!(!format!("{backup:?}").contains("archive-secret"));
     assert_eq!(backup.backup.name, "Invoices");
     assert_eq!(backup.monitor_backups[0].name, "Invoices");
+    assert_eq!(backup.backup.source.databases, None);
+    assert_eq!(backup.notifications.application_name, None);
+    let manager = app.resolve::<Mutex<BackupManager>>().await;
+    let manager = manager.lock().await;
     assert_eq!(
-        backup.backup.source.databases.as_slice(),
-        std::slice::from_ref(&config.database.default)
+        manager.config.backup.source.databases.as_deref(),
+        Some(std::slice::from_ref(&config.database.default))
     );
-    assert_eq!(backup.notifications.application_name, "Invoices (staging)");
+    assert_eq!(
+        manager.config.notifications.application_name.as_deref(),
+        Some("Invoices (staging)")
+    );
     assert_eq!(backup.backup.password.as_deref(), Some("archive-secret"));
     let disk = laravel::storage::fake("local").unwrap();
     let mut alternate = backup.clone();
@@ -175,4 +182,125 @@ async fn application_bindings_override_the_transient_manager_and_cleanup_strateg
     first.lock().await.config.backup.name = "mutated".into();
     let second = app.resolve::<Mutex<BackupManager>>().await;
     assert_eq!(second.lock().await.config.backup.name, "custom");
+}
+
+fn final_config_application() -> laravel::Application {
+    laravel::Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_providers(|providers| {
+            providers.add(service_provider());
+        })
+        .with_config(|config, _| {
+            config.database.default = "reporting".into();
+            config.database.add_connection(
+                "reporting",
+                laravel::config::database::ConnectionConfig::new("postgres://localhost/reports"),
+            );
+            config.app.name = "Final application".into();
+            config.app.env = laravel::config::app::Environment::Staging;
+        })
+        .create()
+}
+
+#[laravel::test(app = final_config_application)]
+async fn manager_inherits_the_final_application_database(app: laravel::Application) {
+    let manager = app.resolve::<Mutex<BackupManager>>().await;
+    assert_eq!(
+        manager.lock().await.config.backup.source.databases,
+        Some(vec!["reporting".into()])
+    );
+}
+
+#[laravel::test(app = final_config_application)]
+async fn manager_inherits_the_final_notification_label(app: laravel::Application) {
+    let manager = app.resolve::<Mutex<BackupManager>>().await;
+    assert_eq!(
+        manager
+            .lock()
+            .await
+            .config
+            .notifications
+            .application_name
+            .as_deref(),
+        Some("Final application (staging)")
+    );
+}
+
+#[laravel::test(app = application)]
+async fn console_archive_dates_retention_and_health_follow_the_application_clock(
+    app: laravel::Application,
+) {
+    app.travel_to(
+        "2004-03-02T01:02:03Z"
+            .parse::<laravel::time::Timestamp>()
+            .unwrap(),
+    );
+    let disk = laravel::storage::fake("local").unwrap();
+    laravel::storage::disk("local")
+        .unwrap()
+        .put("Invoices/2004-03-01-00-00-00.zip", "older backup")
+        .await
+        .unwrap();
+    app.command("backup:run --only-files --disable-notifications")
+        .await
+        .assert_successful();
+    disk.assert_exists("Invoices/2004-03-02-01-02-03.zip").await;
+    app.command("backup:clean --disable-notifications")
+        .await
+        .assert_successful();
+    disk.assert_exists("Invoices/2004-03-01-00-00-00.zip").await;
+    app.command("backup:monitor --disable-notifications")
+        .await
+        .assert_successful();
+    app.command("backup:list --disable-notifications")
+        .await
+        .assert_successful()
+        .assert_output_missing("MaximumAgeInDays");
+    app.travel_to(
+        "2004-03-03T01:02:03Z"
+            .parse::<laravel::time::Timestamp>()
+            .unwrap(),
+    );
+    app.command("backup:monitor --disable-notifications")
+        .await
+        .assert_exit_code(1)
+        .assert_output_contains("MaximumAgeInDays");
+}
+
+#[laravel::test]
+async fn explicit_database_and_notification_overrides_are_preserved() {
+    for (databases, label) in [
+        (vec![], ""),
+        (vec!["postgres".into()], "Laravel (testing)"),
+        (
+            vec!["archive".into(), "reporting".into()],
+            "Explicit application",
+        ),
+    ] {
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "backup": {"source": {"databases": databases}},
+            "notifications": {"application_name": label},
+        }))
+        .unwrap();
+        let app = laravel::Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_providers(|providers| {
+                providers.add(service_provider());
+            })
+            .with_config(move |framework, _| {
+                framework.database.default = "reporting".into();
+                framework.app.name = "Final application".into();
+                framework.set(config);
+            })
+            .create();
+        app.scope(async || {
+            let manager = BackupManager::from_framework().unwrap();
+            assert_eq!(manager.config.backup.source.databases, Some(databases));
+            assert_eq!(
+                manager.config.notifications.application_name.as_deref(),
+                Some(label)
+            );
+        })
+        .await;
+    }
 }

@@ -17,8 +17,8 @@ pub struct NotificationsConfig {
     pub webhook: WebhookConfig,
     /// Message catalog locale, falling back to English for missing entries.
     pub locale: String,
-    /// Application label used in message templates.
-    pub application_name: String,
+    /// Application label used in message templates. None inherits the final app name/environment.
+    pub application_name: Option<String>,
 }
 
 impl Default for NotificationsConfig {
@@ -40,7 +40,7 @@ impl Default for NotificationsConfig {
             discord: DiscordConfig::default(),
             webhook: WebhookConfig::default(),
             locale: "en".into(),
-            application_name: "Laravel (production)".into(),
+            application_name: None,
         }
     }
 }

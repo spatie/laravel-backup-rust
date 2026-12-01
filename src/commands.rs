@@ -138,7 +138,8 @@ impl Lifecycle for QuietNotifications<'_> {
 impl BackupManager {
     /// Resolve named storage disks and database sources from the active Laravel application.
     pub fn from_framework() -> Result<Self> {
-        let config = laravel::config().section::<Config>().clone();
+        let mut config = laravel::config().section::<Config>().clone();
+        config.resolve_framework_defaults();
         let lifecycle = std::sync::Arc::new(crate::notifications::EventHandler::new(
             config.notifications.clone(),
         ));
@@ -188,6 +189,7 @@ impl BackupManager {
         } else {
             self.config.clone()
         };
+        config.resolve_framework_defaults();
         config.resolve_paths(&laravel::config().app.base_path)?;
         config.validate()?;
         let fallback = DefaultStrategy(config.cleanup.default_strategy.clone());

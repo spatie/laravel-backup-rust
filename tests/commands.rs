@@ -44,7 +44,6 @@ fn application(root: &std::path::Path) -> laravel::Application {
             let mut backup = Config::default();
             backup.backup.source.files.include = vec![root.join("source.txt")];
             backup.backup.source.files.relative_path = Some(root.clone());
-            backup.backup.source.databases = vec!["sqlite".into()];
             backup.backup.temporary_directory = root.join("temp");
             backup.backup.verify_backup = true;
             config.set(backup);
@@ -198,7 +197,7 @@ async fn framework_cache_locks_contend_release_after_failure_and_allow_retry() {
             .assert_exit_code(42);
         lock.release().await.unwrap();
         let mut manager = BackupManager::from_framework().unwrap();
-        manager.config.backup.source.databases.clear();
+        manager.config.backup.source.databases = Some(vec![]);
         manager.config.backup.tries = 2;
         manager.lifecycle = Arc::new(FailOnce(AtomicUsize::new(0)));
         let cli = Cli::parse_from([
@@ -235,7 +234,7 @@ fn standalone_binary_runs_the_real_console_with_an_alternate_config_on_a_small_s
     let mut config = Config::default();
     config.backup.source.files.include = vec![root.path().join("source.txt")];
     config.backup.source.files.relative_path = Some(root.path().to_owned());
-    config.backup.source.databases.clear();
+    config.backup.source.databases = Some(vec![]);
     config.backup.temporary_directory = root.path().join("temp");
     config.backup.password = Some("secret".into());
     let path = root.path().join("backup.json");

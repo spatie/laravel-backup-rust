@@ -10,6 +10,9 @@ cargo fmt --all --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets --all-features
 cargo test --locked --doc --all-features
+cargo check --locked --lib --no-default-features --features database-postgres
+cargo check --locked --lib --no-default-features --features database-mysql
+cargo check --locked --lib --no-default-features --features database-sqlite
 RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --all-features
 cargo audit
 ```
@@ -18,7 +21,8 @@ cargo audit
 - Tests create disposable files and SQLite databases; never point them at production data. Native SQLite tests are not ignored.
 - Repeat both test commands with `cargo +1.99.0` for the minimum compiler. CI checks stable on Linux/macOS/Windows, MSRV on Linux and audits Cargo.lock.
 - Missing public docs and Debug implementations are warnings, denied by CI. Selected pedantic/nursery Clippy checks catch redundant cloning, needless mutable references and discarded builders without enabling unrelated style rules.
-- `cargo package` cannot verify a registry archive while package-tools is an unpublished Git dependency. `publish = false` remains set; do not publish this package.
+- `cargo package --locked --all-features` verifies the registry archive. Release publication waits for the required package-tools version to be available on crates.io.
+- Laravel's database 0.1.0 crate does not compile with zero concrete drivers. This package deliberately enables none: consumers must choose one. CI compiles isolated SQLite-only, MySQL-only and PostgreSQL-only consumers and rejects unwanted SQLx backends, without package dev-dependencies masking feature selection.
 
 ## What exercises the real framework
 
@@ -29,6 +33,7 @@ cargo audit
 - `tests/notifications.rs` sends through Laravel's real log-mail transport and typed event listeners. Laravel's own mail capture additionally checks message content and recipients. Missing real mail credentials produce an error rather than passing through a replacement transport. All 31 package message catalogs are checked.
 - Notification tests port PHP's single/multiple recipient, configured channels, custom notification and Discord message-limit scenarios. Native HTTP fakes inspect posted JSON without delivering to external webhooks.
 - `tests/provider.rs` uses `#[laravel::test]` and native storage fakes to check environment defaults, encrypted backups outside the process CWD, transient service isolation and a custom cleanup strategy used by the actual command.
+- Provider regressions change the final application database/name/environment and preserve explicit empty or earlier-default overrides. A deliberately non-current traveled clock verifies real console archive filenames.
 
 No tests contact S3, live SQL servers, real mail recipients or webhooks. The default memory lock test proves contention in one application, not distributed locking. Configure a shared Laravel cache to coordinate processes. Database dump tests use file-backed databases because external dump tools cannot see an in-memory or uncommitted test transaction; wrapping those tests in `refresh_database` would hide the data from the dumper.
 

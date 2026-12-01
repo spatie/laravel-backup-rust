@@ -124,21 +124,13 @@ pub enum DumpFilenameBase {
     Connection,
 }
 /// Application files and named database connections to archive.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SourceConfig {
     /// File selection and archive-relative paths.
     pub files: SourceFilesConfig,
-    /// Laravel connection names. The provider selects the application's default connection.
-    pub databases: Vec<String>,
-}
-impl Default for SourceConfig {
-    fn default() -> Self {
-        Self {
-            files: SourceFilesConfig::default(),
-            databases: vec!["postgres".into()],
-        }
-    }
+    /// Laravel connection names. None inherits the final application default; Some(vec![]) disables dumps.
+    pub databases: Option<Vec<String>>,
 }
 /// Source paths and traversal policy.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -283,6 +275,17 @@ impl Default for StrategyConfig {
     }
 }
 impl Config {
+    pub(crate) fn resolve_framework_defaults(&mut self) {
+        let config = laravel::config();
+        self.backup
+            .source
+            .databases
+            .get_or_insert_with(|| vec![config.database.default.clone()]);
+        self.notifications
+            .application_name
+            .get_or_insert_with(|| format!("{} ({})", config.app.name, config.app.env));
+    }
+
     /// Resolve source and temporary paths against the application's root, not its process CWD.
     pub(crate) fn resolve_paths(&mut self, base_path: &Path) -> Result<()> {
         let base_path = std::path::absolute(base_path)?;

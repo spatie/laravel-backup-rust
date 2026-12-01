@@ -55,7 +55,7 @@ config.backup.name = "invoices".into();
 config.backup.source.files.include = vec!["app".into(), "storage/uploads".into()];
 config.backup.source.files.exclude = vec!["storage/logs".into()];
 config.backup.source.files.relative_path = Some(".".into());
-config.backup.source.databases = vec!["sqlite".into()];
+config.backup.source.databases = Some(vec!["sqlite".into()]);
 config.backup.destination.disks = vec!["local".into(), "offsite".into()];
 config.backup.verify_backup = true;
 # config.validate()?;
