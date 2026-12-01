@@ -5,14 +5,18 @@ weight: 4
 
 ## Taking backups
 
-A backup is a .zip file containing all files in the directories you specify and a dump of your database (MySQL, PostgreSQL, SQLite and Mongo are supported). The .zip file can automatically be copied over to any of the filesystems you have configured.
-
-To perform a new backup you just have to run `cargo run -- backup:run`. In most cases you'll want to schedule this command.
+- Select application paths and Laravel database connections to build a ZIP archive.
+- Publish the ZIP to configured Laravel storage disks.
+- Run `cargo run -- backup:run`, or schedule `backup:run` in the application.
+- See [taking backups](taking-backups/overview.md) for source selection, encryption and failure handling.
 
 ## Cleaning up old backups
 
-As you create more and more backups, you'll eventually run out of disk space (or you'll have to pay a very large bill for storage). To prevent this from happening the package can delete old backups.
+- Run `backup:clean` to remove old archives using consecutive calendar retention windows and an optional storage limit.
+- The newest archive is always protected. See [cleanup](cleaning-up-old-backups/overview.md) for retention rules and custom strategies.
 
 ## Monitoring the health of all backups
 
-The package can also check the health of your application's backups. A backup is considered unhealthy if the date of the last backup is too far in the past for it to be useful or if the backup becomes too large. In addition to monitoring the health of the application's own backups, backups of other applications can be monitored as well.
+- Run `backup:list` to inspect destination health without notifications.
+- Run `backup:monitor` to check reachability, age and storage thresholds and send notifications.
+- Configure monitors for this application or other applications that write to accessible disks. See [monitoring](monitoring-the-health-of-all-backups/overview.md).

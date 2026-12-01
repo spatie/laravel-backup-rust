@@ -1,3 +1,5 @@
+//! Archive creation, source selection and publication through Laravel storage.
+
 use chrono::{TimeZone, Utc};
 use futures_util::TryStreamExt;
 use laravel::config::filesystems::LocalDisk;
@@ -48,7 +50,7 @@ fn fixture() -> (tempfile::TempDir, Config, Storage) {
 }
 async fn run(
     config: &Config,
-    storage: &mut Storage,
+    storage: &Storage,
     options: RunOptions,
     hooks: &dyn Lifecycle,
 ) -> Result<spatie_backup::BackupReport> {
@@ -77,12 +79,12 @@ async fn encrypted_archives_round_trip_on_two_real_disks_and_exclude_their_own_o
             Compression::Bzip2,
             Compression::Xz,
         ] {
-            let (_root, mut config, mut storage) = fixture();
+            let (_root, mut config, storage) = fixture();
             config.backup.password = Some("correct horse battery staple".into());
             config.backup.encryption = encryption;
             config.backup.destination.compression_method = compression;
             config.backup.destination.disks.push("secondary".into());
-            let report = run(&config, &mut storage, RunOptions::default(), &())
+            let report = run(&config, &storage, RunOptions::default(), &())
                 .await
                 .unwrap();
             assert_eq!(report.successful_disks, ["local", "secondary"]);
@@ -142,7 +144,7 @@ impl Lifecycle for AddFile {
 }
 #[laravel::test(app = common::app)]
 async fn manifest_hook_and_runtime_filters_change_archive_contents() {
-    let (root, mut config, mut storage) = fixture();
+    let (root, mut config, storage) = fixture();
     let extra = root.path().join("extra.txt");
     fs::write(&extra, "extra").unwrap();
     config.backup.destination.filename_prefix = "prefix-".into();
@@ -162,7 +164,7 @@ async fn manifest_hook_and_runtime_filters_change_archive_contents() {
         ..Default::default()
     };
     config.backup.destination.disks.push("secondary".into());
-    let report = run(&config, &mut storage, options, &AddFile(extra))
+    let report = run(&config, &storage, options, &AddFile(extra))
         .await
         .unwrap();
     assert_eq!(report.filename, "prefix-my-backup-extra.zip");
@@ -187,27 +189,26 @@ async fn manifest_hook_and_runtime_filters_change_archive_contents() {
 }
 #[laravel::test(app = common::app)]
 async fn destination_failures_are_reported_and_cannot_succeed_if_every_disk_fails() {
-    let (_root, mut config, mut storage) = fixture();
+    let (_root, mut config, storage) = fixture();
     config.backup.destination.disks = vec!["missing".into(), "secondary".into()];
     assert!(
-        run(&config, &mut storage, RunOptions::default(), &())
+        run(&config, &storage, RunOptions::default(), &())
             .await
             .is_err()
     );
     config.backup.destination.continue_on_failure = true;
-    let report = run(&config, &mut storage, RunOptions::default(), &())
+    let report = run(&config, &storage, RunOptions::default(), &())
         .await
         .unwrap();
     assert_eq!(report.successful_disks, ["secondary"]);
     assert_eq!(report.failures[0].0, "missing");
     config.backup.destination.disks = vec!["missing".into()];
-    assert!(
-        run(&config, &mut storage, RunOptions::default(), &())
+    assert!(matches!(
+        run(&config, &storage, RunOptions::default(), &())
             .await
-            .unwrap_err()
-            .to_string()
-            .contains("all destinations")
-    );
+            .unwrap_err(),
+        spatie_backup::Error::NoSuccessfulDestination
+    ));
     assert_eq!(
         fs::read_dir(&config.backup.temporary_directory)
             .unwrap()
@@ -217,7 +218,7 @@ async fn destination_failures_are_reported_and_cannot_succeed_if_every_disk_fail
 }
 #[laravel::test(app = common::app)]
 async fn unsafe_options_empty_sources_missing_sources_and_timeouts_fail_without_publishing() {
-    let (_root, mut config, mut storage) = fixture();
+    let (_root, mut config, storage) = fixture();
     for options in [
         RunOptions {
             filename: Some("../escape.zip".into()),
@@ -229,19 +230,28 @@ async fn unsafe_options_empty_sources_missing_sources_and_timeouts_fail_without_
             ..Default::default()
         },
         RunOptions {
-            timeout: Some(0),
-            ..Default::default()
-        },
-        RunOptions {
             only_to_disk: Some("missing".into()),
             ..Default::default()
         },
     ] {
-        assert!(run(&config, &mut storage, options, &()).await.is_err());
+        assert!(run(&config, &storage, options, &()).await.is_err());
     }
+    assert!(matches!(
+        run(
+            &config,
+            &storage,
+            RunOptions {
+                timeout: Some(0),
+                ..Default::default()
+            },
+            &(),
+        )
+        .await,
+        Err(spatie_backup::Error::Timeout)
+    ));
     config.backup.source.files.include.clear();
     assert!(
-        run(&config, &mut storage, RunOptions::default(), &())
+        run(&config, &storage, RunOptions::default(), &())
             .await
             .is_err()
     );
@@ -252,7 +262,7 @@ async fn unsafe_options_empty_sources_missing_sources_and_timeouts_fail_without_
         .include
         .push("missing-source".into());
     assert!(
-        run(&config, &mut storage, RunOptions::default(), &())
+        run(&config, &storage, RunOptions::default(), &())
             .await
             .is_err()
     );
@@ -273,6 +283,14 @@ async fn verification_reads_contents_not_just_the_central_directory() {
     #[async_trait::async_trait]
     impl Lifecycle for Corrupt {
         fn zip_was_created(&self, path: &Path) -> Result<()> {
+            spatie_backup::backup::verify_archive(path, 3, None)?;
+            assert!(matches!(
+                spatie_backup::backup::verify_archive(path, 4, None),
+                Err(spatie_backup::Error::Verification {
+                    expected: 4,
+                    actual: 3,
+                })
+            ));
             let mut bytes = fs::read(path)?;
             let start = bytes
                 .windows(b"original contents".len())
@@ -289,10 +307,10 @@ async fn verification_reads_contents_not_just_the_central_directory() {
             Ok(())
         }
     }
-    let (_root, mut config, mut storage) = fixture();
+    let (_root, mut config, storage) = fixture();
     config.backup.destination.compression_method = Compression::Store;
     assert!(
-        run(&config, &mut storage, RunOptions::default(), &Corrupt)
+        run(&config, &storage, RunOptions::default(), &Corrupt)
             .await
             .is_err()
     );
@@ -309,7 +327,7 @@ async fn verification_reads_contents_not_just_the_central_directory() {
 }
 #[laravel::test(app = common::app)]
 async fn cancellation_before_publication_cleans_temporary_archives() {
-    let (_root, config, mut storage) = fixture();
+    let (_root, config, storage) = fixture();
     let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
     struct Cancel(Arc<std::sync::atomic::AtomicBool>);
     #[async_trait::async_trait]
@@ -321,7 +339,7 @@ async fn cancellation_before_publication_cleans_temporary_archives() {
     }
     let error = run(
         &config,
-        &mut storage,
+        &storage,
         RunOptions {
             cancelled: Some(flag.clone()),
             ..Default::default()
@@ -370,5 +388,8 @@ fn symlink_following_exclusions_dot_globs_and_cycles() {
     selection.should_follow_links(true);
     assert!(selection.selected_files(&[]).unwrap().contains(&external));
     std::os::unix::fs::symlink(&source, source.join("cycle")).unwrap();
-    assert!(selection.selected_files(&[]).is_err());
+    assert!(matches!(
+        selection.selected_files(&[]),
+        Err(spatie_backup::Error::Walk(_))
+    ));
 }

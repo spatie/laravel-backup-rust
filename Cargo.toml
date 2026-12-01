@@ -17,7 +17,7 @@ categories = ["filesystem"]
 name = "spatie_backup"
 
 [dependencies]
-spatie-laravel-package-tools = { git = "https://github.com/spatie/laravel-package-tools-rust", rev = "f5a00d0986f79b9270a9269739f67baa942b23e1" }
+spatie-laravel-package-tools = { git = "https://github.com/spatie/laravel-package-tools-rust", rev = "f6bd3392e3376617a7835b898d9b4daeae54bf55" }
 spatie-db-dumper = "1.0.1"
 laravel = { package = "laravel-rust", version = "=0.1.0", default-features = false, features = ["database-sqlite"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs"] }
@@ -44,6 +44,17 @@ database-postgres = ["laravel/database-postgres"]
 
 [lints.rust]
 unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+cloned_instead_of_copied = "warn"
+flat_map_option = "warn"
+manual_let_else = "warn"
+needless_pass_by_ref_mut = "warn"
+redundant_clone = "warn"
+return_self_not_must_use = "warn"
 
 [profile.release]
 lto = "thin"

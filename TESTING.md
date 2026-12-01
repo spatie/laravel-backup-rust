@@ -1,16 +1,24 @@
 # Testing
 
-Requires Rust 1.99+, a C compiler, `sqlite3` 3.33+, `gzip` and `bzip2` on PATH. On Debian/Ubuntu install the native tools with `sudo apt-get install sqlite3 gzip bzip2`. Dependencies are public. CI uses `SPATIE_GITHUB_TOKEN` for Git authentication only when set.
+- Install Rust 1.99+, a C compiler, `sqlite3` 3.33+, `gzip` and `bzip2` on PATH.
+- On Debian/Ubuntu, install native tools with `sudo apt-get install sqlite3 gzip bzip2`.
+- Dependencies are public. CI uses `SPATIE_GITHUB_TOKEN` for Git authentication only when set.
+- Run integration tests and doctests separately:
 
 ```sh
 cargo fmt --all --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked --all-features
+cargo test --locked --all-targets --all-features
+cargo test --locked --doc --all-features
 RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --all-features
 cargo audit
 ```
 
-`cargo test` also runs the executable guide examples. Examples marked `no_run` compile but do not execute. Tests create their own disposable files and SQLite databases; never point tests at production data. No native SQLite test is ignored. Repeat with `cargo +1.99.0` for the minimum compiler. CI checks stable on Linux/macOS/Windows, MSRV on Linux and audits the single Cargo.lock. No bundled framework workspace remains.
+- `build.rs` recursively discovers every Markdown guide for rustdoc. Keep fixture setup on hidden `#` lines, but keep the demonstrated operation visible and real.
+- Tests create disposable files and SQLite databases; never point them at production data. Native SQLite tests are not ignored.
+- Repeat both test commands with `cargo +1.99.0` for the minimum compiler. CI checks stable on Linux/macOS/Windows, MSRV on Linux and audits Cargo.lock.
+- Missing public docs and Debug implementations are warnings, denied by CI. Selected pedantic/nursery Clippy checks catch redundant cloning, needless mutable references and discarded builders without enabling unrelated style rules.
+- `cargo package` cannot verify a registry archive while package-tools is an unpublished Git dependency. `publish = false` remains set; do not publish this package.
 
 ## What exercises the real framework
 

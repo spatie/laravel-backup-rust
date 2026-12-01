@@ -11,49 +11,67 @@ use clap::{Parser, Subcommand};
 use serde_json::json;
 use std::{path::PathBuf, time::Duration};
 
-#[derive(Parser)]
+/// Parser for embedding the package's command syntax in a console client.
+#[derive(Debug, Parser)]
 #[command(name = "backup")]
 pub struct Cli {
+    /// Backup operation to execute.
     #[command(subcommand)]
     pub command: BackupCommand,
 }
-#[derive(Subcommand)]
+/// The four supported backup operations.
+#[derive(Debug, Subcommand)]
 pub enum BackupCommand {
+    /// Create and publish an archive.
     #[command(name = "backup:run")]
     Run {
+        /// Archive source and destination overrides.
         #[command(flatten)]
         options: RunOptions,
+        /// Retry, notification and isolation options.
         #[command(flatten)]
         common: CommonOptions,
     },
+    /// Remove archives outside the retention policy.
     #[command(name = "backup:clean")]
     Clean {
+        /// Retry, notification and isolation options.
         #[command(flatten)]
         common: CommonOptions,
     },
+    /// Check health and emit notifications.
     #[command(name = "backup:monitor")]
     Monitor {
+        /// Notification and isolation options.
         #[command(flatten)]
         common: CommonOptions,
     },
+    /// List destination health without notifications.
     #[command(name = "backup:list")]
     List {
+        /// Alternate configuration and isolation options.
         #[command(flatten)]
         common: CommonOptions,
     },
 }
-#[derive(Clone, Default, clap::Args)]
+/// Options shared by all backup console commands.
+#[derive(Clone, Debug, Default, clap::Args)]
 pub struct CommonOptions {
+    /// Load package settings from this JSON file for this command only.
     #[arg(long)]
     pub config: Option<PathBuf>,
+    /// Keep lifecycle events but suppress notification delivery.
     #[arg(long)]
     pub disable_notifications: bool,
+    /// Override the configured retry count; must be at least one.
     #[arg(long)]
     pub tries: Option<u32>,
+    /// Acquire a Laravel cache lock, returning this exit code if already locked.
     #[arg(long, num_args=0..=1, default_missing_value="0")]
     pub isolated: Option<u8>,
 }
 impl BackupCommand {
+    /// Mutate options shared by all command variants.
     pub fn common_mut(&mut self) -> &mut CommonOptions {
         match self {
             Self::Run { common, .. }
@@ -62,6 +80,7 @@ impl BackupCommand {
             | Self::List { common } => common,
         }
     }
+    /// Borrow options shared by all command variants.
     pub fn common(&self) -> &CommonOptions {
         match self {
             Self::Run { common, .. }
@@ -71,13 +90,30 @@ impl BackupCommand {
         }
     }
 }
+/// Application-scoped dependencies used by all four console commands.
 pub struct BackupManager {
+    /// Default package settings, replaced per command by `--config` when supplied.
     pub config: Config,
+    /// Laravel disk resolver.
     pub storage: Storage,
+    /// Native database dumper connections and extensions.
     pub dumpers: DbDumperFactory,
+    /// Shared lifecycle hooks and notification delivery.
     pub lifecycle: std::sync::Arc<dyn Lifecycle>,
+    /// Named health checks used by monitoring configuration.
     pub checks: HealthChecks,
+    /// Override the configured default retention strategy.
     pub cleanup_strategy: Option<Box<dyn CleanupStrategy>>,
+}
+impl std::fmt::Debug for BackupManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackupManager")
+            .field("config", &self.config)
+            .field("storage", &self.storage)
+            .field("dumpers", &self.dumpers)
+            .field("checks", &self.checks.keys())
+            .finish_non_exhaustive()
+    }
 }
 struct QuietNotifications<'a>(&'a dyn Lifecycle);
 #[async_trait::async_trait]
@@ -103,14 +139,16 @@ impl BackupManager {
     /// Resolve named storage disks and database sources from the active Laravel application.
     pub fn from_framework() -> Result<Self> {
         let config = laravel::config().section::<Config>().clone();
-        let mut manager = Self::new(config.clone(), Storage::from_framework());
-        manager.dumpers = DbDumperFactory::from_framework()?;
-        manager.lifecycle = std::sync::Arc::new(crate::notifications::EventHandler::new(
-            config.notifications,
+        let lifecycle = std::sync::Arc::new(crate::notifications::EventHandler::new(
+            config.notifications.clone(),
         ));
+        let mut manager = Self::new(config, Storage::from_framework());
+        manager.dumpers = DbDumperFactory::from_framework()?;
+        manager.lifecycle = lifecycle;
         Ok(manager)
     }
 
+    /// Create a manager with built-in health checks and no notification handler or dump sources.
     pub fn new(config: Config, storage: Storage) -> Self {
         Self {
             config,
@@ -121,8 +159,9 @@ impl BackupManager {
             cleanup_strategy: None,
         }
     }
+    /// Execute a command with retries and optional isolation, returning exit code and JSON output.
     pub async fn execute(
-        &mut self,
+        &self,
         command: &BackupCommand,
         now: DateTime<Utc>,
     ) -> Result<(u8, String)> {
@@ -139,7 +178,7 @@ impl BackupManager {
         self.execute_unlocked(command, now).await
     }
     async fn execute_unlocked(
-        &mut self,
+        &self,
         command: &BackupCommand,
         now: DateTime<Utc>,
     ) -> Result<(u8, String)> {
@@ -194,7 +233,7 @@ impl BackupManager {
                     }
                     BackupJob {
                         config: &config,
-                        storage: &mut self.storage,
+                        storage: &self.storage,
                         lifecycle,
                         options,
                         dumpers: &self.dumpers,
@@ -204,7 +243,7 @@ impl BackupManager {
                     .and_then(|report| Ok((0, serde_json::to_string_pretty(&report)?)))
                 }
                 BackupCommand::Clean { .. } => {
-                    cleanup::clean(&config, &mut self.storage, strategy, lifecycle, now)
+                    cleanup::clean(&config, &self.storage, strategy, lifecycle, now)
                         .await
                         .and_then(|removed| Ok((0, serde_json::to_string_pretty(&removed)?)))
                 }

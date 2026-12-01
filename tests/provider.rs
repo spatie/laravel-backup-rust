@@ -1,3 +1,5 @@
+//! Provider defaults and application-owned service customization.
+
 use laravel::{
     config::Env,
     testing::{MakesConsoleRequests, RunsJobs},
@@ -32,6 +34,7 @@ async fn provider_reads_environment_and_relative_paths_use_the_application_root(
 ) {
     let config = laravel::config();
     let backup = config.section::<Config>();
+    assert!(!format!("{backup:?}").contains("archive-secret"));
     assert_eq!(backup.backup.name, "Invoices");
     assert_eq!(backup.monitor_backups[0].name, "Invoices");
     assert_eq!(

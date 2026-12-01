@@ -3,27 +3,18 @@ title: Events
 weight: 3
 ---
 
-These types in `spatie_backup::events` are dispatched through Laravel by the monitor, including when notifications are disabled.
+- Laravel dispatches these types from `spatie_backup::events` during monitoring, including when notifications are disabled.
+- Register listeners as shown in the [backup events guide](../taking-backups/events.md).
 
 ## HealthyBackupWasFound
 
-`HealthyBackupWasFound`
-
-This event is fired when the monitor deems the backups on a destination filesystem to be healthy.
-
-It has two payload properties:
-
-- `disk_name`: a string containing the name of the destination disk.
-- `backup_name`: a string containing the name of the backup.
+- Fired when a destination is reachable and passes all configured checks.
+- `disk_name` and `backup_name` identify the destination.
+- `backup_summary` summarizes the monitored inventory.
 
 ## UnhealthyBackupWasFound
 
-`UnhealthyBackupWasFound`
-
-This event is fired when the monitor deems the backups on a destination filesystem to be unhealthy. It will also be fired if the monitor cannot read from a destination filesystem.
-
-It has three payload properties:
-
-- `disk_name`: a string containing the name of the destination disk.
-- `backup_name`: a string containing the name of the backup.
-- `failure_messages`: a vector of objects, each containing a `check` (string) and `message` (string) describing what health check failed and why.
+- Fired when a destination cannot be read or fails a configured health check.
+- `disk_name` and `backup_name` identify the destination.
+- `failure_messages` contains each failing `check` and its `message`. Disk access failures use the check name `IsReachable`.
+- `backup_summary` summarizes the monitored inventory.

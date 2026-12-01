@@ -1,3 +1,5 @@
+//! Real console commands, scheduling, retries and isolation.
+
 use clap::Parser;
 use laravel::{
     config::{database::ConnectionConfig, filesystems::LocalDisk},

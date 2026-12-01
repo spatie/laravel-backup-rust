@@ -3,19 +3,23 @@ title: Encrypt backup archives
 weight: 4
 ---
 
-It's common to encrypt backups before storing them somewhere to prevent unauthorized access.
-To do so you can configure this package to use client-side symmetric zip file password encryption before storing the archive somewhere.
+- Set `BACKUP_ARCHIVE_PASSWORD` in the application's environment to encrypt archives before storage. The provider uses AES-256 by default.
+- Alternatively, configure a password and algorithm explicitly:
 
-By default you only have to define the `BACKUP_ARCHIVE_PASSWORD` environment variable in your process environment.
+```rust
+use spatie_backup::{Config, config::Encryption};
 
-If you want to customize this you can configure the `backup.password` and `backup.encryption` keys in your `config/backup.json` file.
+let mut config = Config::default();
+config.backup.password = Some("example-only-password".into());
+config.backup.encryption = Encryption::Aes256;
+config.backup.verify_backup = true;
+# config.validate()?;
+# assert!(!format!("{config:?}").contains("example-only-password"));
+# Ok::<(), spatie_backup::Error>(())
+```
 
-The supported encryption values are: `"none"`, `"default"`, `"aes128"`, `"aes192"`, `"aes256"`. When set to `"default"`, AES-256 will be used.
-
-Encryption is applied while the archive is being built. Encryption only runs when a password is set and the encryption algorithm is not `"none"`.
-
-It's important to try this workflow and also to decrypt a backup archive.
-So you know that it works and you have a working backup restore solution.
-
-**Warning:** the default MacOS app to (un)archive ZIPs seems unable to open/extract encrypted ZIP files.
-You should use an app like [The Unarchiver](https://theunarchiver.com/) or [BetterZip](https://macitbetter.com/).
+- Load production passwords from a secret store, not source code. Generated JSON configuration includes the password; keep it out of version control.
+- Supported JSON values are `none`, `default`, `aes128`, `aes192` and `aes256`. `default` selects AES-256.
+- Encryption requires a nonempty password and an algorithm other than `none`. ZIP entry names remain visible.
+- Verification decrypts and reads each entry before publication. It does not replace a restore drill.
+- Keep the password separately from the backup and test your extraction tool. macOS Archive Utility does not support these encrypted ZIPs; use an AES-capable extractor such as [The Unarchiver](https://theunarchiver.com/) or [BetterZip](https://macitbetter.com/).
