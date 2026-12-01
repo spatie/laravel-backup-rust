@@ -1,9 +1,6 @@
 //! Provider defaults and application-owned service customization.
 
-use laravel::{
-    config::Env,
-    testing::{MakesConsoleRequests, RunsJobs},
-};
+use laravel::testing::{MakesConsoleRequests, RunsJobs};
 use spatie_backup::{Config, commands::BackupManager, service_provider};
 use std::{fs, io::Read};
 use tokio::sync::Mutex;
@@ -13,12 +10,13 @@ fn application() -> laravel::Application {
     fs::write(root.path().join("source.txt"), "application-root data").unwrap();
     let path = root.path().to_str().unwrap().to_owned();
     laravel::Application::configure()
-        .replace_env(Env::from_iter([
+        .for_testing(root.path())
+        .with_envs([
             ("APP_BASE_PATH", path.as_str()),
             ("APP_NAME", "Invoices"),
             ("APP_ENV", "staging"),
             ("BACKUP_ARCHIVE_PASSWORD", "archive-secret"),
-        ]))
+        ])
         .with_providers(|providers| {
             providers.add(service_provider());
         })
@@ -90,7 +88,7 @@ async fn provider_reads_environment_and_relative_paths_use_the_application_root(
 
 fn customized_application() -> laravel::Application {
     laravel::Application::configure()
-        .replace_env(Env::default())
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_providers(|providers| {
             providers.add(service_provider());
         })

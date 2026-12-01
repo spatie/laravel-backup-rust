@@ -59,6 +59,8 @@ cargo test --locked --all-targets --all-features
 cargo test --locked --doc --all-features
 ```
 
+Application tests use Laravel's `for_testing` defaults. Add test-specific environment values with `with_envs` so the generated application key and isolated defaults remain intact. See the [testing guide](docs/testing.md).
+
 ## Changelog
 
 Please see [CHANGELOG](CHANGELOG.md) for more information on what has changed recently.

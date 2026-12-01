@@ -1,5 +1,5 @@
 pub fn app() -> laravel::Application {
     laravel::Application::configure()
-        .replace_env(laravel::config::Env::default())
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
         .create()
 }
