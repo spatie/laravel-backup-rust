@@ -122,20 +122,27 @@ async fn real_commands_dump_the_framework_database_and_restore_files_then_monito
         "sqlite://{}?mode=rwc",
         root.path().join("restored.sqlite").display()
     );
-    let pool = laravel::db::sqlx::SqlitePool::connect(&restored_url)
-        .await
-        .unwrap();
-    // This is the SQL just extracted from our own temporary backup, not user input.
-    laravel::db::sqlx::raw_sql(laravel::db::sqlx::AssertSqlSafe(dump.as_str()))
-        .execute(&pool)
-        .await
-        .unwrap();
-    let rows: Vec<(i64, i64)> = laravel::db::sqlx::query_as("SELECT id, amount FROM invoices")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-    assert_eq!(rows, [(7, 1234)]);
-    pool.close().await;
+    app.scope(async || {
+        let manager = laravel::db::manager();
+        manager.add_connection("restored", ConnectionConfig::new(restored_url));
+        let connection = manager.connection("restored").unwrap();
+        // This is the SQL just extracted from our own temporary backup, not user input.
+        connection
+            .query(laravel::db::AssertSqlSafe(dump.as_str()))
+            .unprepared()
+            .await
+            .unwrap();
+        let rows = connection
+            .query("SELECT id, amount FROM invoices")
+            .select()
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].try_get::<i64>("id").unwrap(), 7);
+        assert_eq!(rows[0].try_get::<i64>("amount").unwrap(), 1234);
+        connection.close().await;
+    })
+    .await;
     drop(archive);
     app.command("backup:list")
         .await
