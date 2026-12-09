@@ -4145,9 +4145,9 @@ dependencies = [
 
 [[package]]
 name = "spatie-db-dumper"
-version = "0.1.0"
+version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "279c8cfdb1b9c4c14661f6f89aec314794baef3870186754dc9fb8020b3814d3"
+checksum = "aa2c842b37c94fff8fbee796b12c1c5286ff451989526d9c2937959852f23532"
 dependencies = [
  "percent-encoding",
  "same-file",
