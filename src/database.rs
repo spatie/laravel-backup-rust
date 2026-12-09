@@ -40,8 +40,6 @@ impl DbDumperFactory {
     /// Import the application's actual database manager configuration, without opening pools.
     pub fn from_framework() -> Result<Self> {
         use laravel::config::database::{Host, Source};
-        #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
-        use laravel::db::sqlx::ConnectOptions;
 
         let mut factory = Self::default();
         let manager = laravel::db::manager();
@@ -57,8 +55,20 @@ impl DbDumperFactory {
                 Some(Host::Url(url)) => Source::Url(url.clone()),
                 _ => connection.source.clone(),
             };
-            let mut source = match &source {
-                Source::Url(url) => url.clone(),
+            let mut value = match &source {
+                Source::Url(url) => {
+                    #[cfg(feature = "database-sqlite")]
+                    if url.starts_with("sqlite:") {
+                        if endpoint.is_some_and(|host| matches!(host, Host::Address(_))) {
+                            return Err(invalid("SQLite does not support host overrides"));
+                        }
+                        factory
+                            .connections
+                            .insert(name, sqlite_url_connection(url)?);
+                        continue;
+                    }
+                    json!({"url": url})
+                }
                 #[cfg(feature = "database-sqlite")]
                 Source::Sqlite(options) => {
                     if endpoint.is_some_and(|host| matches!(host, Host::Address(_))) {
@@ -68,14 +78,18 @@ impl DbDumperFactory {
                     continue;
                 }
                 #[cfg(feature = "database-postgres")]
-                Source::Postgres(options) => options.to_url_lossy().to_string(),
+                Source::Postgres(options) => json!({
+                    "driver": "postgres", "host": options.host, "port": options.port,
+                    "database": options.database, "username": options.username,
+                    "password": options.password, "unix_socket": options.socket,
+                }),
                 #[cfg(feature = "database-mysql")]
-                Source::MySql(options) => options.to_url_lossy().to_string(),
-                #[cfg(feature = "database-mysql")]
-                Source::MariaDb(options) => options
-                    .to_url_lossy()
-                    .to_string()
-                    .replacen("mysql:", "mariadb:", 1),
+                Source::MySql(options) | Source::MariaDb(options) => json!({
+                    "driver": if matches!(source, Source::MariaDb(_)) { "mariadb" } else { "mysql" },
+                    "host": options.host, "port": options.port, "database": options.database,
+                    "username": options.username, "password": options.password,
+                    "unix_socket": options.socket, "charset": options.charset,
+                }),
                 _ => {
                     return Err(invalid(format!(
                         "unsupported typed database source for `{name}`; enable its database feature or use a URL"
@@ -83,32 +97,34 @@ impl DbDumperFactory {
                 }
             };
             if let Some(Host::Address(address)) = endpoint {
-                if source.starts_with("sqlite:") {
+                if value["url"]
+                    .as_str()
+                    .is_some_and(|url| url.starts_with("sqlite:"))
+                {
                     return Err(invalid("SQLite does not support host overrides"));
                 }
-                let mut url =
-                    url::Url::parse(&source).map_err(|_| invalid("invalid database URL"))?;
                 let endpoint = url::Url::parse(&format!("tcp://{address}"))
                     .map_err(|_| invalid("invalid read host"))?;
-                url.set_host(endpoint.host_str())
-                    .map_err(|_| invalid("invalid read host"))?;
-                if let Some(port) = endpoint.port() {
-                    url.set_port(Some(port))
-                        .map_err(|_| invalid("invalid read port"))?;
+                let host = endpoint
+                    .host_str()
+                    .ok_or_else(|| invalid("invalid read host"))?;
+                if let Some(source) = value["url"].as_str() {
+                    let mut url =
+                        url::Url::parse(source).map_err(|_| invalid("invalid database URL"))?;
+                    url.set_host(Some(host))
+                        .map_err(|_| invalid("invalid read host"))?;
+                    if let Some(port) = endpoint.port() {
+                        url.set_port(Some(port))
+                            .map_err(|_| invalid("invalid read port"))?;
+                    }
+                    value["url"] = json!(url.as_str());
+                } else {
+                    value["host"] = json!(host);
+                    if let Some(port) = endpoint.port() {
+                        value["port"] = json!(port);
+                    }
                 }
-                source = url.into();
             }
-            #[cfg(feature = "database-sqlite")]
-            let value = if source.starts_with("sqlite:") {
-                let options: laravel::db::sqlx::sqlite::SqliteConnectOptions = source
-                    .parse()
-                    .map_err(|_| invalid(format!("invalid SQLite source for `{name}`")))?;
-                sqlite_connection(&options)
-            } else {
-                json!({"url": source})
-            };
-            #[cfg(not(feature = "database-sqlite"))]
-            let value = json!({"url": source});
             factory.connections.insert(name, value);
         }
         Ok(factory)
@@ -370,22 +386,39 @@ impl DbDumperFactory {
     }
 }
 #[cfg(feature = "database-sqlite")]
-fn sqlite_connection(options: &laravel::db::sqlx::sqlite::SqliteConnectOptions) -> Value {
-    use laravel::db::sqlx::ConnectOptions;
-    // SQLx 0.9's URL serializer panics on its own generated in-memory filenames.
-    // A safe filename lets us inspect mode without serializing the actual filesystem path.
-    let memory = options
-        .clone()
-        .filename("/backup-probe.sqlite")
-        .to_url_lossy()
-        .query_pairs()
-        .any(|(key, value)| key == "mode" && value == "memory");
-    let path = if memory {
+fn sqlite_connection(options: &laravel::config::database::SqliteOptions) -> Value {
+    let path = if options.in_memory {
         PathBuf::from(":memory:")
     } else {
-        laravel::config().app.base_path.join(options.get_filename())
+        laravel::config().app.base_path.join(&options.filename)
     };
     json!({"driver": "sqlite", "database": path})
+}
+#[cfg(feature = "database-sqlite")]
+fn sqlite_url_connection(source: &str) -> Result<Value> {
+    let rest = source
+        .strip_prefix("sqlite:")
+        .ok_or_else(|| invalid("invalid SQLite URL"))?;
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let path = path.strip_prefix("//").unwrap_or(path);
+    let path = percent_encoding::percent_decode_str(path)
+        .decode_utf8()
+        .map_err(|_| invalid("invalid UTF-8 in SQLite filename"))?;
+    let mut options = laravel::config::database::SqliteOptions::new();
+    if !path.is_empty() {
+        options = options.filename(path.as_ref());
+    }
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        if key == "mode" {
+            match value.as_ref() {
+                "memory" => options = options.in_memory(true),
+                "ro" => options.in_memory = false,
+                "rw" | "rwc" => {}
+                _ => return Err(invalid("invalid SQLite mode")),
+            }
+        }
+    }
+    Ok(sqlite_connection(&options))
 }
 fn strings(value: &Value) -> Result<Vec<String>> {
     if let Some(value) = value.as_str() {

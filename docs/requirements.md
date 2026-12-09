@@ -3,8 +3,8 @@ title: Requirements
 weight: 3
 ---
 
-- Rust 1.99+, edition 2024, and a C compiler for SQLite. The package integrates with `laravel-rust` >=0.1.0, <1.0. This release is version 0.1.1.
-- Select at least one database backend in your application. Laravel's database 0.1.0 crate cannot compile with zero concrete drivers; this package deliberately enables none by default. Enable this package's matching `database-sqlite`, `database-mysql` or `database-postgres` feature for typed connection adapters.
+- Rust 1.99+, edition 2024, and a C compiler for SQLite. The package integrates with `laravel-rust` >=0.3.0, <1.0. This release is version 0.1.5.
+- Select at least one database backend in your application. Laravel's database crate requires a concrete driver; this package deliberately enables none by default. Enable this package's matching `database-sqlite`, `database-mysql` or `database-postgres` feature for typed connection adapters.
 
 - Install the native dump tools for your databases: `sqlite3` for SQLite, `mysqldump` for MySQL, `mariadb-dump` for MariaDB, `pg_dump` for PostgreSQL, or `mongodump` for a custom MongoDB dumper connection.
 - The framework itself supports SQLite, MySQL/MariaDB and PostgreSQL, not MongoDB.

@@ -113,10 +113,9 @@ async fn database_dump_is_filtered_compressed_archived_and_restorable() {
         })
         .create();
     app.scope(async || {
-    let connection = laravel::db::connection_for::<laravel::db::sqlx::Sqlite>("sqlite").unwrap();
-    let pool = connection.native_pool().await.unwrap();
-    laravel::db::sqlx::raw_sql("CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO users VALUES(3,'Alice'),(8,'literal; quote '' data'); CREATE TABLE secrets(value TEXT); INSERT INTO secrets VALUES('excluded'); CREATE TABLE sqlitex_data(value TEXT); INSERT INTO sqlitex_data VALUES('keep this table');")
-        .execute(&pool).await.unwrap();
+    let connection = laravel::db::connection("sqlite").unwrap();
+    connection.query("CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO users VALUES(3,'Alice'),(8,'literal; quote '' data'); CREATE TABLE secrets(value TEXT); INSERT INTO secrets VALUES('excluded'); CREATE TABLE sqlitex_data(value TEXT); INSERT INTO sqlitex_data VALUES('keep this table');")
+        .unprepared().await.unwrap();
     for compressor in [None, Some("gzip"), Some("bzip2")] {
         let mut config = Config::default();
         config.backup.source.databases = Some(vec!["sqlite".into()]);
@@ -200,7 +199,7 @@ async fn database_dump_is_filtered_compressed_archived_and_restorable() {
             "0\n"
         );
     }
-    pool.close().await;
+    connection.close().await;
     }).await;
 }
 
@@ -217,12 +216,24 @@ async fn framework_connection_options_preserve_sqlite_paths_readers_writers_and_
             config.database.add_connection(
                 "typed",
                 ConnectionConfig::sqlite(
-                    laravel::db::sqlx::sqlite::SqliteConnectOptions::new().filename("typed.sqlite"),
+                    laravel::config::database::SqliteOptions::new().filename("typed.sqlite"),
                 ),
             );
             config
                 .database
                 .add_connection("memory", ConnectionConfig::new("sqlite::memory:"));
+            config.database.add_connection(
+                "encoded",
+                ConnectionConfig::new("sqlite://data%20with%20spaces.sqlite?mode=rwc"),
+            );
+            config.database.add_connection(
+                "named-memory",
+                ConnectionConfig::new("sqlite://named.sqlite?mode=memory&cache=shared"),
+            );
+            config.database.add_connection(
+                "typed-memory",
+                ConnectionConfig::sqlite(laravel::config::database::SqliteOptions::new()),
+            );
             config.database.add_connection(
                 "reader",
                 ConnectionConfig::new("postgres://user@primary:5432/app")
@@ -238,11 +249,23 @@ async fn framework_connection_options_preserve_sqlite_paths_readers_writers_and_
             config.database.add_connection(
                 "mariadb",
                 ConnectionConfig::mariadb(
-                    laravel::db::sqlx::mysql::MySqlConnectOptions::new()
+                    laravel::config::database::MySqlOptions::new()
                         .host("maria-host")
                         .database("maria-db")
                         .username("user"),
                 ),
+            );
+            #[cfg(feature = "database-postgres")]
+            config.database.add_connection(
+                "typed-postgres",
+                ConnectionConfig::postgres(
+                    laravel::config::database::PostgresOptions::new()
+                        .host("primary")
+                        .database("database/with spaces")
+                        .username("user@name")
+                        .password("p@ss:word"),
+                )
+                .read(Endpoint::hosts(["reader:5433"])),
             );
         })
         .create();
@@ -255,14 +278,26 @@ async fn framework_connection_options_preserve_sqlite_paths_readers_writers_and_
                 .get_db_name(),
             root.path().join("typed.sqlite").to_str().unwrap()
         );
-        assert!(
+        assert_eq!(
             factory
-                .create_from_connection("memory")
-                .err()
+                .create_from_connection("encoded")
                 .unwrap()
-                .to_string()
-                .contains("file-backed SQLite")
+                .get_db_name(),
+            root.path()
+                .join("data with spaces.sqlite")
+                .to_str()
+                .unwrap()
         );
+        for name in ["memory", "named-memory", "typed-memory"] {
+            assert!(
+                factory
+                    .create_from_connection(name)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("file-backed SQLite")
+            );
+        }
         let reader = factory.create_from_connection("reader").unwrap();
         assert_eq!(reader.get_host(), "reader");
         assert_eq!(reader.get_db_name(), "app");
@@ -277,6 +312,21 @@ async fn framework_connection_options_preserve_sqlite_paths_readers_writers_and_
         let writer = factory.create_from_connection("writer").unwrap();
         assert_eq!(writer.get_host(), "writer-host");
         assert_eq!(writer.get_db_name(), "other");
+        #[cfg(feature = "database-postgres")]
+        {
+            let postgres = factory.create_from_connection("typed-postgres").unwrap();
+            assert_eq!(postgres.get_host(), "reader");
+            assert_eq!(postgres.get_db_name(), "database/with spaces");
+            assert_eq!(factory.connections["typed-postgres"]["port"], 5433);
+            assert_eq!(
+                factory.connections["typed-postgres"]["username"],
+                "user@name"
+            );
+            assert_eq!(
+                factory.connections["typed-postgres"]["password"],
+                "p@ss:word"
+            );
+        }
         #[cfg(feature = "database-mysql")]
         assert_eq!(
             factory
@@ -291,7 +341,7 @@ async fn framework_connection_options_preserve_sqlite_paths_readers_writers_and_
     for source in [
         ConnectionConfig::new("sqlite://relative.sqlite"),
         ConnectionConfig::sqlite(
-            laravel::db::sqlx::sqlite::SqliteConnectOptions::new().filename("relative.sqlite"),
+            laravel::config::database::SqliteOptions::new().filename("relative.sqlite"),
         ),
     ] {
         let app = laravel::Application::configure()
