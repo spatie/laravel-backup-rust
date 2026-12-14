@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.6 - 2026-12-14
+
+- Update spatie-db-dumper to 1.0.3, including its IPv6 database URL fixes.
+- Custom dumper factories, lifecycle callbacks and `Error::Dump` now use spatie-db-dumper 1.x types. Applications that name these types must update their direct dependency to 1.x.
+
 ## 0.1.5 - 2026-12-09
 
 - Support Laravel Rust 0.3's native database connections and typed configuration. Laravel Rust 0.3 and Package Tools 0.1.8 are now required.
