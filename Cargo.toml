@@ -20,7 +20,7 @@ name = "spatie_backup"
 
 [dependencies]
 spatie-laravel-package-tools = ">=0.1.8, <1.0"
-spatie-db-dumper = "0.1.0"
+spatie-db-dumper = "1.0.3"
 laravel = { package = "laravel-rust", version = ">=0.3.0, <1.0", default-features = false, features = ["database"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs"] }
 tokio-util = { version = "0.7", features = ["io"] }
