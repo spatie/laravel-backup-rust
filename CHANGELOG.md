@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.7 - 2026-12-15
+
+- Update the bundled executable's locked ecdsa dependency to 0.17.1 to address RUSTSEC-2026-0675.
+- Update walkdir to 3.x while retaining the previous limit of 10 open directory handles, so deeply nested backups do not exhaust file descriptors.
+- `Error::Walk` now contains a walkdir 3 error. Applications that name or convert this type must update their direct walkdir dependency to 3.x.
+
 ## 0.1.6 - 2026-12-14
 
 - Update spatie-db-dumper to 1.0.3, including its IPv6 database URL fixes.

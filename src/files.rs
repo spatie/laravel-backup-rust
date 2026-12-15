@@ -76,6 +76,7 @@ impl FileSelection {
         for include in includes {
             let include = absolute(&include)?;
             let walker = walkdir::WalkDir::new(&include)
+                .max_open(10)
                 .min_depth(usize::from(include.is_dir()))
                 .follow_links(self.config.follow_links)
                 .into_iter()
