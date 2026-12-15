@@ -393,3 +393,45 @@ fn symlink_following_exclusions_dot_globs_and_cycles() {
         Err(spatie_backup::Error::Walk(_))
     ));
 }
+
+#[cfg(unix)]
+#[test]
+fn deep_file_selection_respects_descriptor_limit() {
+    use spatie_backup::FileSelection;
+
+    if std::env::var_os("BACKUP_DESCRIPTOR_LIMIT_TEST").is_none() {
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("ulimit -n 64 && exec \"$1\" --exact deep_file_selection_respects_descriptor_limit --nocapture")
+            .arg("sh")
+            .arg(std::env::current_exe().unwrap())
+            .env("BACKUP_DESCRIPTOR_LIMIT_TEST", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().canonicalize().unwrap();
+    let mut deepest = source.clone();
+    for _ in 0..96 {
+        deepest.push("d");
+    }
+    fs::create_dir_all(&deepest).unwrap();
+    let file = deepest.join("data.txt");
+    fs::write(&file, "deep backup contents").unwrap();
+
+    for follow_links in [false, true] {
+        let mut selection = FileSelection::create([source.clone()]);
+        selection.should_follow_links(follow_links);
+        let files = selection.selected_files(&[]).unwrap();
+        assert_eq!(files.len(), 97);
+        assert!(files.contains(&file));
+    }
+}

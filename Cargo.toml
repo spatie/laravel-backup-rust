@@ -34,7 +34,7 @@ serde_json = "1.0.157"
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
-walkdir = "2"
+walkdir = "3"
 glob = "0.3"
 tempfile = "3"
 zip = { version = "9.8", default-features = false, features = ["deflate", "bzip2", "xz", "aes-crypto", "chrono"] }
