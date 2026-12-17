@@ -156,7 +156,10 @@ async fn execute(
     command: BackupCommand,
 ) -> laravel::Result<u8> {
     let now = std::time::SystemTime::try_from(laravel::now().timestamp())?;
-    let (code, output) = manager.lock().await.execute(&command, now.into()).await?;
+    // Keep backup work off the scheduler's nested poll stack without detaching it on cancellation.
+    let work = async move { manager.lock().await.execute(&command, now.into()).await };
+    let task = laravel::task::spawn(work);
+    let (code, output) = tokio_util::task::AbortOnDropHandle::new(task).await??;
     console.line(output);
     Ok(code)
 }
