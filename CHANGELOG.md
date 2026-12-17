@@ -3,6 +3,7 @@
 ## 0.1.8 - 2026-12-17
 
 - Support Laravel Rust 0.4 through Package Tools 0.1.9 while retaining Laravel Rust 0.3 support.
+- Run console backup work in a context-aware task to avoid overflowing the scheduler's poll stack, aborting that task if the command is cancelled.
 - Refresh dependencies and test Laravel Rust 0.3, 0.4, and the latest release. Thanks to Mohamed Elkmeshi (@MElkmeshi) for #27.
 
 ## 0.1.7 - 2026-12-15

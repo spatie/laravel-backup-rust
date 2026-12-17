@@ -82,7 +82,11 @@ async fn real_commands_dump_the_framework_database_and_restore_files_then_monito
             .join("disk/laravel-backup/cancelled.zip")
             .exists()
     );
-    assert_eq!(fs::read_dir(root.path().join("temp")).unwrap().count(), 0);
+    let temporary = root.path().join("temp");
+    assert!(
+        !temporary.exists() || fs::read_dir(temporary).unwrap().next().is_none(),
+        "a cancelled backup must not leave temporary files, even if cancelled before setup"
+    );
     app.scope(async || {
         let events = laravel::event::fake();
         let mail = laravel::mail::fake();
