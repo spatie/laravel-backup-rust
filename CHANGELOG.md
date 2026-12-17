@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.8 - 2026-12-17
+
+- Support Laravel Rust 0.4 through Package Tools 0.1.9 while retaining Laravel Rust 0.3 support.
+- Refresh dependencies and test Laravel Rust 0.3, 0.4, and the latest release. Thanks to Mohamed Elkmeshi (@MElkmeshi) for #27.
+
 ## 0.1.7 - 2026-12-15
 
 - Update the bundled executable's locked ecdsa dependency to 0.17.1 to address RUSTSEC-2026-0675.
