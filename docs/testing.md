@@ -13,4 +13,4 @@ weight: 20
 
 - Provider tests verify that final application database/name/environment changes reach the manager and that explicit overrides survive. Console tests travel to a non-current date and check generated archive names.
 - Run `cargo check --locked --lib --no-default-features --features database-postgres` and repeat with `database-sqlite` and `database-mysql` to check optional typed adapters. CI additionally builds isolated consumers and rejects unrelated SQLx backends, so test-only SQLite cannot hide a forced backend.
-- Laravel's database 0.1.0 crate cannot compile without any concrete driver. Select a backend in your application; this package does not choose one for you.
+- Select a database backend in your application; this package does not choose one for you. Compatibility CI covers Laravel Rust 0.3, 0.4 and latest with Package Tools >=0.1.10, <1.0.

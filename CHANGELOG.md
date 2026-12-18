@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.9 - Unreleased
+
+- Require Package Tools >=0.1.10, <1.0 and use `Package<Config>` internally so nested package providers have distinct identities. The public `impl ServiceProvider` return type is unchanged.
+- Keep Laravel Rust >=0.3.0, <1.0 support and test 0.3, 0.4 and latest with compatible Package Tools versions.
+
 ## 0.1.8 - 2026-12-17
 
 - Support Laravel Rust 0.4 through Package Tools 0.1.9 while retaining Laravel Rust 0.3 support.

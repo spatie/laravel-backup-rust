@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 
 /// Installs the backup config section, manager, and four Laravel console commands.
 pub fn service_provider() -> impl ServiceProvider {
-    Package::new("backup")
+    Package::<Config>::new("backup")
         .config(|config, env| {
             let mut backup = Config::default();
             backup.backup.name = env.get("APP_NAME").unwrap_or(backup.backup.name);

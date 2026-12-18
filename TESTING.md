@@ -22,7 +22,7 @@ cargo audit
 - Repeat both test commands with `cargo +1.99.0` for the minimum compiler. CI checks stable on Linux/macOS/Windows, MSRV on Linux and audits Cargo.lock.
 - Missing public docs and Debug implementations are warnings, denied by CI. Selected pedantic/nursery Clippy checks catch redundant cloning, needless mutable references and discarded builders without enabling unrelated style rules.
 - `cargo package --locked --all-features` verifies the registry archive. Release publication waits for the required package-tools version to be available on crates.io.
-- Laravel's database 0.1.0 crate does not compile with zero concrete drivers. This package deliberately enables none: consumers must choose one. CI compiles isolated SQLite-only, MySQL-only and PostgreSQL-only consumers and rejects unwanted SQLx backends, without package dev-dependencies masking feature selection.
+- Consumers must choose a database driver; this package deliberately enables none. CI compiles isolated SQLite-only, MySQL-only and PostgreSQL-only consumers and rejects unwanted SQLx backends, without package dev-dependencies masking feature selection. Compatibility CI covers Laravel Rust 0.3, 0.4 and latest with Package Tools >=0.1.10, <1.0.
 
 ## What exercises the real framework
 
