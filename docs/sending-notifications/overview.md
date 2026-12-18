@@ -26,7 +26,7 @@ config.backup.timezone = "Europe/Rome".into();
 - Remove an entry or set its channel list to empty to stop sending for that event. `--disable-notifications` suppresses every channel without suppressing Laravel events or mutable lifecycle hooks.
 
 - Configure the mail transport in Laravel's `config.mail`. Its sender is the default, or set `notifications.mail.from` to a `MailSender` for backup-specific mail. JSON accepts `mail.to` as either a single address or an array.
-- Laravel 0.1.0 has log and Resend transports, and optional SES support. Its log transport does not deliver to an inbox. SMTP is not supported upstream. Delivery errors propagate and can fail the command.
+- Laravel's log transport does not deliver to an inbox. Configure a delivery transport supported by your Laravel Rust version for production notifications. Delivery errors propagate and can fail the command.
 
 - Slack uses `.slack.webhook_url`, or `.slack.channel` with Laravel's `SLACK_BOT_TOKEN` for bot delivery. Its optional `.username` and `.icon` customize message appearance. Incoming webhooks use the channel selected when the webhook was created.
 - Discord uses `.discord.webhook_url`, optional `.username` and `.avatar_url`. Embeds include status color, title, body and destination fields. Individual strings and field counts are limited to Discord's bounds.

@@ -5,12 +5,12 @@ weight: 5
 
 ## Basic installation
 
-- Install version 0.1.5 from crates.io.
+- Install version 0.1.9 from crates.io. The provider requires `spatie-laravel-package-tools >=0.1.10, <1.0` and Laravel Rust >=0.3.0, <1.0.
 
 ```toml
 [dependencies]
 laravel = { package = "laravel-rust", version = ">=0.3.0, <1.0", default-features = false, features = ["database-sqlite"] }
-spatie-laravel-backup = { version = "0.1.5", features = ["database-sqlite"] }
+spatie-laravel-backup = { version = "0.1.9", features = ["database-sqlite"] }
 ```
 
 - Register `service_provider()` in `Application::configure().with_providers(...)`. It uses package tools to install the `spatie_backup::Config` section, a transient container-managed `tokio::sync::Mutex<BackupManager>` and the four backup commands.
