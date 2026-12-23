@@ -4187,7 +4187,7 @@ dependencies = [
 
 [[package]]
 name = "spatie-laravel-backup"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4206,6 +4206,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "url",
  "walkdir",
  "zip",

@@ -89,6 +89,79 @@ fn connection_urls_read_replicas_custom_drivers_and_dump_options_use_the_externa
     );
     assert!(factory.create_from_connection("bad").is_err());
 }
+#[test]
+fn false_dump_flags_are_skipped_but_false_setter_values_are_applied() {
+    let mut factory = DbDumperFactory::default();
+    factory.extend(
+        "mysql",
+        Box::new(|_| {
+            Ok(
+                spatie_db_dumper::DbDumper::new(spatie_db_dumper::Database::MySql)
+                    .set_skip_ssl(true),
+            )
+        }),
+    );
+    factory.connections.insert(
+        "mysql".into(),
+        serde_json::json!({
+            "driver": "mysql", "database": "app", "username": "backup",
+            "dump": {
+                "do_not_create_tables": false,
+                "do_not_dump_data": false,
+                "skip_comments": false,
+                "setSkipSsl": false
+            }
+        }),
+    );
+    let command = factory
+        .create_from_connection("mysql")
+        .unwrap()
+        .get_dump_command()
+        .unwrap();
+    assert!(
+        !command
+            .args()
+            .iter()
+            .any(|arg| arg == "--no-create-info" || arg == "--no-data")
+    );
+    assert!(command.args().iter().any(|arg| arg == "--skip-comments"));
+    let credentials = command.args()[0]
+        .to_str()
+        .unwrap()
+        .strip_prefix("--defaults-extra-file=")
+        .unwrap();
+    assert!(
+        !fs::read_to_string(credentials)
+            .unwrap()
+            .contains("ssl-mode=DISABLED")
+    );
+
+    for options in [
+        serde_json::json!({"do_not_create_tables": true, "do_not_dump_data": true}),
+        serde_json::json!({"do_not_create_tables": null, "do_not_dump_data": null}),
+        serde_json::json!(["do_not_create_tables", "do_not_dump_data"]),
+    ] {
+        factory.connections.get_mut("mysql").unwrap()["dump"] = options;
+        let command = factory
+            .create_from_connection("mysql")
+            .unwrap()
+            .get_dump_command()
+            .unwrap();
+        assert!(command.args().iter().any(|arg| arg == "--no-create-info"));
+        assert!(command.args().iter().any(|arg| arg == "--no-data"));
+        let credentials = command.args()[0]
+            .to_str()
+            .unwrap()
+            .strip_prefix("--defaults-extra-file=")
+            .unwrap();
+        assert!(
+            fs::read_to_string(credentials)
+                .unwrap()
+                .contains("ssl-mode=DISABLED")
+        );
+    }
+}
+
 #[tokio::test]
 async fn database_dump_is_filtered_compressed_archived_and_restorable() {
     let root = tempfile::tempdir().unwrap();

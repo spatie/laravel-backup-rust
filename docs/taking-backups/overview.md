@@ -42,6 +42,8 @@ cargo run -- backup:run --config=config/backup_uploads.json
 
 - Include files, directories or glob patterns in `source.files.include`.
 - Exclude paths and their descendants in `source.files.exclude`. Temporary backup directories and local backup destinations are excluded automatically.
+- An existing literal path takes precedence over glob syntax for both includes and exclusions. For example, `Shop [staging]` selects that directory without matching `Shop s`. A pattern such as `Shop [staging]/*.log` still uses glob syntax.
+- Source filenames retain leading and trailing spaces. Archive entry validation rejects control characters, including tabs and line breaks.
 - Symbolic links are not followed by default. Permission errors fail the backup unless unreadable directories are explicitly ignored; symlink cycles and other traversal errors still fail.
 - `relative_path` strips a directory prefix from entry names. `None` uses absolute path components without the filesystem root or drive prefix.
 - Database names refer to Laravel connections. The provider defaults to the application's default connection.
