@@ -15,6 +15,18 @@ pub trait CleanupStrategy: Send + Sync {
         now: DateTime<Utc>,
         timezone: chrono_tz::Tz,
     ) -> Result<Vec<String>>;
+
+    /// Describe successful storage-limit deletions, if this strategy enforces a limit.
+    /// Custom strategies emit no warning by default.
+    fn storage_limit_warning(
+        &self,
+        _backups: &BackupCollection,
+        _removed: &[String],
+        _now: DateTime<Utc>,
+        _timezone: chrono_tz::Tz,
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
 }
 /// Calendar-based retention followed by an optional storage limit.
 #[derive(Debug, Default)]
@@ -100,6 +112,36 @@ impl CleanupStrategy for DefaultStrategy {
             .map(|b| b.path.clone())
             .collect())
     }
+
+    fn storage_limit_warning(
+        &self,
+        backups: &BackupCollection,
+        removed: &[String],
+        now: DateTime<Utc>,
+        timezone: chrono_tz::Tz,
+    ) -> Result<Option<String>> {
+        let Some(maximum) = self.0.delete_oldest_backups_when_using_more_megabytes_than else {
+            return Ok(None);
+        };
+        let age_only = Self(StrategyConfig {
+            delete_oldest_backups_when_using_more_megabytes_than: None,
+            ..self.0.clone()
+        })
+        .deletions(backups, now, timezone)?
+        .into_iter()
+        .collect::<HashSet<_>>();
+        let count = removed
+            .iter()
+            .filter(|path| !age_only.contains(*path))
+            .count();
+        if count == 0 {
+            return Ok(None);
+        }
+        let noun = if count == 1 { "backup" } else { "backups" };
+        Ok(Some(format!(
+            "Deleted {count} {noun} because the storage limit of {maximum} MB was exceeded. Consider increasing delete_oldest_backups_when_using_more_megabytes_than."
+        )))
+    }
 }
 /// Delete selected archives, protecting the newest backup and rejecting foreign paths.
 pub async fn clean(
@@ -127,9 +169,21 @@ pub async fn clean(
                     "cleanup strategy selected a foreign or newest backup",
                 ));
             }
+            let start = removed.len();
             for path in deletions {
                 storage.disk(disk)?.delete(&path).await?;
                 removed.push(path);
+            }
+            if config.log_enabled
+                && let Some(warning) =
+                    strategy.storage_limit_warning(&backups, &removed[start..], now, timezone)?
+            {
+                tracing::warn!(
+                    target: "spatie_backup",
+                    disk_name = disk,
+                    backup_name = config.backup.name,
+                    "{warning}"
+                );
             }
             Ok(())
         }

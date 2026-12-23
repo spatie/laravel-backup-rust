@@ -134,6 +134,119 @@ async fn encrypted_archives_round_trip_on_two_real_disks_and_exclude_their_own_o
         }
     }
 }
+#[cfg(unix)]
+#[laravel::test(app = common::app)]
+async fn archive_entries_preserve_filename_spaces_and_reject_control_characters() {
+    let (_root, config, storage) = fixture();
+    let files = [
+        (" leading.txt", "leading space"),
+        ("trailing.txt ", "trailing space"),
+    ];
+    for (name, contents) in files {
+        fs::write(config.backup.source.files.include[0].join(name), contents).unwrap();
+    }
+    let report = run(&config, &storage, RunOptions::default(), &())
+        .await
+        .unwrap();
+    let bytes = storage
+        .disk("local")
+        .unwrap()
+        .get(&format!("laravel-backup/{}", report.filename))
+        .await
+        .unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    for (name, contents) in files {
+        let mut restored = String::new();
+        zip.by_name(name)
+            .unwrap()
+            .read_to_string(&mut restored)
+            .unwrap();
+        assert_eq!(restored, contents);
+    }
+    fs::write(
+        config.backup.source.files.include[0].join("tabbed.txt\t"),
+        "tabbed name",
+    )
+    .unwrap();
+    assert!(matches!(
+        run(&config, &storage, RunOptions::default(), &()).await,
+        Err(spatie_backup::Error::Invalid(_))
+    ));
+}
+
+#[laravel::test(app = common::app)]
+async fn bracketed_destinations_are_excluded_from_repeated_backups() {
+    let (_root, mut config, storage) = fixture();
+    config.backup.name = "Shop [staging]".into();
+    let source = &config.backup.source.files.include[0];
+    fs::create_dir_all(source.join("Shop [staging]")).unwrap();
+    fs::create_dir_all(source.join("Shop s")).unwrap();
+    fs::write(source.join("Shop [staging]/old.zip"), "previous backup").unwrap();
+    fs::write(source.join("Shop s/keep.txt"), "keep this file").unwrap();
+    config.backup.source.files.exclude = vec![source.join("Shop [staging]").display().to_string()];
+    for filename in ["first.zip", "second.zip"] {
+        run(
+            &config,
+            &storage,
+            RunOptions {
+                filename: Some(filename.into()),
+                ..Default::default()
+            },
+            &(),
+        )
+        .await
+        .unwrap();
+        let bytes = storage
+            .disk("local")
+            .unwrap()
+            .get(&format!("Shop [staging]/{filename}"))
+            .await
+            .unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut restored = String::new();
+        zip.by_name("Shop s/keep.txt")
+            .unwrap()
+            .read_to_string(&mut restored)
+            .unwrap();
+        assert_eq!(restored, "keep this file");
+        assert!(
+            zip.file_names()
+                .map(|name| name.unwrap())
+                .all(|name| { !name.contains("Shop [staging]") && !name.ends_with(".zip") })
+        );
+    }
+}
+
+#[test]
+fn literal_bracketed_includes_and_glob_exclusions_remain_distinct() {
+    use spatie_backup::FileSelection;
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().canonicalize().unwrap();
+    for directory in ["Shop [staging]", "Shop s", "Shop ["] {
+        fs::create_dir(base.join(directory)).unwrap();
+        fs::write(base.join(directory).join("keep.txt"), "keep").unwrap();
+        fs::write(base.join(directory).join("debug.log"), "log").unwrap();
+    }
+    for directory in ["Shop [staging]", "Shop ["] {
+        let selection = FileSelection::create([base.join(directory)]);
+        let mut selected = selection.selected_files(&[]).unwrap();
+        selected.sort();
+        assert_eq!(
+            selected,
+            [
+                base.join(directory).join("debug.log"),
+                base.join(directory).join("keep.txt")
+            ]
+        );
+    }
+    let mut selection = FileSelection::create([base.clone()]);
+    selection.exclude_files_from([base.join("Shop [staging]/*.log").display().to_string()]);
+    let selected = selection.selected_files(&[]).unwrap();
+    assert!(!selected.contains(&base.join("Shop s/debug.log")));
+    assert!(selected.contains(&base.join("Shop [staging]/debug.log")));
+    assert!(selected.contains(&base.join("Shop s/keep.txt")));
+}
+
 struct AddFile(std::path::PathBuf);
 #[async_trait::async_trait]
 impl Lifecycle for AddFile {

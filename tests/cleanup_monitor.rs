@@ -12,6 +12,7 @@ use spatie_backup::{
     },
 };
 mod common;
+use tracing::instrument::WithSubscriber;
 
 fn date(value: &str) -> DateTime<Utc> {
     value.parse().unwrap()
@@ -243,6 +244,114 @@ fn expired_storage_does_not_count_against_retained_backups() {
         ["app/2.zip"]
     );
 }
+#[laravel::test(app = common::app)]
+async fn storage_limit_warnings_count_only_extra_deletions_per_destination() {
+    for (limit, logging, extra, warnings) in [
+        (Some(1), true, 2, 2),
+        (Some(2), true, 1, 2),
+        (Some(3), true, 0, 0),
+        (Some(0), true, 2, 2),
+        (None, true, 0, 0),
+        (Some(1), false, 2, 0),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut storage = Storage::default();
+        let mut config = Config::default();
+        config.backup.name = "app".into();
+        config.backup.destination.disks = vec!["first".into(), "second".into()];
+        config.log_enabled = logging;
+        config
+            .cleanup
+            .default_strategy
+            .delete_oldest_backups_when_using_more_megabytes_than = limit;
+        let content = vec![0; 1024 * 1024];
+        for disk in &config.backup.destination.disks {
+            storage
+                .add(disk, LocalDisk::new(root.path().join(disk)))
+                .unwrap();
+            for timestamp in [
+                "2020-01-01-00-00-00",
+                "2026-11-21-10-00-00",
+                "2026-11-22-10-00-00",
+                "2026-11-23-10-00-00",
+            ] {
+                storage
+                    .disk(disk)
+                    .unwrap()
+                    .put(&format!("app/{timestamp}.zip"), content.clone())
+                    .await
+                    .unwrap();
+            }
+        }
+        let log_path = root.path().join("warnings.log");
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(std::sync::Mutex::new(
+                std::fs::File::create(&log_path).unwrap(),
+            ))
+            .finish();
+        let subscriber = tracing::Dispatch::new(subscriber);
+        let removed = clean(
+            &config,
+            &storage,
+            &DefaultStrategy(config.cleanup.default_strategy.clone()),
+            &(),
+            date("2026-11-23T12:00:00Z"),
+        )
+        .with_subscriber(subscriber.clone())
+        .await
+        .unwrap();
+        assert_eq!(removed.len(), 2 * (1 + extra));
+        let output = std::fs::read_to_string(&log_path).unwrap();
+        assert_eq!(output.lines().count(), warnings, "{output}");
+        if warnings > 0 {
+            let noun = if extra == 1 { "backup" } else { "backups" };
+            for disk in &config.backup.destination.disks {
+                let line = output
+                    .lines()
+                    .find(|line| line.contains(&format!("disk_name=\"{disk}\"")))
+                    .unwrap();
+                assert!(
+                    line.contains(&format!(
+                        "Deleted {extra} {noun} because the storage limit of {} MB was exceeded.",
+                        limit.unwrap()
+                    )),
+                    "{line}"
+                );
+                assert!(line.contains(
+                    "Consider increasing delete_oldest_backups_when_using_more_megabytes_than."
+                ));
+            }
+        }
+        for disk in &config.backup.destination.disks {
+            let inventory = BackupDestination::create(disk, "app")
+                .unwrap()
+                .backups(&storage, chrono_tz::UTC)
+                .await
+                .unwrap();
+            assert_eq!(inventory.count(), 3 - extra);
+            assert_eq!(
+                inventory.newest().unwrap().path,
+                "app/2026-11-23-10-00-00.zip"
+            );
+        }
+        let removed = clean(
+            &config,
+            &storage,
+            &DefaultStrategy(config.cleanup.default_strategy.clone()),
+            &(),
+            date("2026-11-23T12:00:00Z"),
+        )
+        .with_subscriber(subscriber)
+        .await
+        .unwrap();
+        assert!(removed.is_empty());
+        assert_eq!(std::fs::read_to_string(log_path).unwrap(), output);
+    }
+}
+
 #[laravel::test(app = common::app)]
 async fn inventory_cleanup_and_reachability_are_observable_through_real_disks() {
     let root = tempfile::tempdir().unwrap();

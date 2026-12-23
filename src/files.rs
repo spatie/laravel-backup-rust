@@ -114,6 +114,9 @@ impl FileSelection {
 }
 
 fn matching_paths(pattern: &str) -> Result<Vec<PathBuf>> {
+    if Path::new(pattern).exists() {
+        return Ok(vec![PathBuf::from(pattern)]);
+    }
     let mut paths = Vec::new();
     for path in glob::glob_with(
         pattern,

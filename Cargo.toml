@@ -1,6 +1,6 @@
 [package]
 name = "spatie-laravel-backup"
-version = "0.1.9"
+version = "0.1.10"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -42,6 +42,7 @@ clap = { version = "4", features = ["derive"] }
 
 [dev-dependencies]
 laravel = { package = "laravel-rust", version = ">=0.3.0, <1.0", default-features = false, features = ["database-sqlite"] }
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
 
 [features]
 default = []

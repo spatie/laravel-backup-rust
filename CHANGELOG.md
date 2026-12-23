@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.10 - 2026-12-23
+
+- Prefer existing literal source paths over glob expansion, preserving bracketed includes and exclusions without excluding similarly named directories.
+- Warn per destination when storage-limit cleanup deletes archives that age-based retention would keep. Report only successful extra deletions and preserve retention rules, newest-backup protection and command exit codes.
+- Verify that archive filenames retain spaces and that false dump flags are skipped while false setter values still apply. Keep the existing rejection of control characters such as tabs in archive entry names.
+
 ## 0.1.9 - Unreleased
 
 - Require Package Tools >=0.1.10, <1.0 and use `Package<Config>` internally so nested package providers have distinct identities. The public `impl ServiceProvider` return type is unchanged.
